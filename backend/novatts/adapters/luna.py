@@ -10,6 +10,14 @@ server reachable (``networktcpenable``).
 The server may not be running (Luna closed, another port, or the user still
 on the clipboard route), so this adapter reconnects quietly with backoff and
 never lets an error escape into the host process.
+
+Nothing here binds or loads LunaHook: the GPL extractor stays an external
+process (see ``AGENTS.md``) and this adapter only reads its websocket.
+
+:meth:`LunaAdapter.state` is what the GUI's Luna card renders: connection
+state, frame counters, the last raw payload, the last parsed line, and every
+speaker name seen so far (so unregistered characters can be spotted without
+digging through the live log).
 """
 
 from __future__ import annotations
@@ -46,6 +54,17 @@ class LunaAdapter(InputAdapter):
         self._last_key: tuple[str | None, str] | None = None
         self._last_raw = ""
         self.client_count = 0
+
+        # Diagnostics for the GUI. Touched from the listener thread and read
+        # from FastAPI's threadpool, so every read/write goes through the lock.
+        self._stats_lock = threading.Lock()
+        self.last_raw = ""
+        self.last_line: dict[str, object] | None = None
+        self.last_filtered = ""
+        self.last_error = ""
+        self.received = 0
+        self.dropped = 0
+        self._names: dict[str, dict[str, object]] = {}
 
     @property
     def name(self) -> str:
@@ -91,6 +110,78 @@ class LunaAdapter(InputAdapter):
         return self._running
 
     # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
+
+    def state(self) -> dict[str, object]:
+        """Thread-safe snapshot for the GUI's Luna card."""
+        with self._stats_lock:
+            return {
+                "running": self._running,
+                "connected": self._connected,
+                "url": self.url,
+                "clients": self.client_count,
+                "received": self.received,
+                "dropped": self.dropped,
+                "last_raw": self.last_raw,
+                "last_line": dict(self.last_line) if self.last_line else None,
+                "last_filtered": self.last_filtered,
+                "last_error": self.last_error,
+                "names": self._names_seen_locked(),
+            }
+
+    def names_seen(self) -> list[dict[str, object]]:
+        """Speakers this stream has delivered, most frequent first."""
+        with self._stats_lock:
+            return self._names_seen_locked()
+
+    def reset_stats(self) -> None:
+        """Forget counters and seen names (called when a new game is loaded)."""
+        with self._stats_lock:
+            self.received = 0
+            self.dropped = 0
+            self.last_raw = ""
+            self.last_line = None
+            self.last_filtered = ""
+            self.last_error = ""
+            self._names.clear()
+
+    def _names_seen_locked(self) -> list[dict[str, object]]:
+        return [
+            {"name": name, **record}
+            for name, record in sorted(
+                self._names.items(),
+                key=lambda item: (-int(item[1]["count"]), item[0].casefold()),
+            )
+        ]
+
+    def _note_filtered(self, reason: str, raw: str) -> None:
+        with self._stats_lock:
+            self.dropped += 1
+            self.last_filtered = reason
+        self.notify_filtered(reason, raw)
+
+    def _note_line(self, dialogue: Dialogue) -> None:
+        with self._stats_lock:
+            self.last_line = {
+                "speaker": dialogue.speaker,
+                "text": dialogue.text,
+                "at": time.time(),
+            }
+            self.last_error = ""
+            if dialogue.speaker:
+                record = self._names.get(dialogue.speaker)
+                if record is None:
+                    record = {"count": 0, "last_seen": 0.0}
+                    self._names[dialogue.speaker] = record
+                record["count"] = int(record["count"]) + 1
+                record["last_seen"] = time.time()
+
+    def _set_error(self, error: str) -> None:
+        with self._stats_lock:
+            self.last_error = error[:300]
+
+    # ------------------------------------------------------------------
     # Connection loop
     # ------------------------------------------------------------------
 
@@ -104,6 +195,7 @@ class LunaAdapter(InputAdapter):
                     self._connected = True
                     self.client_count = 1
                     backoff = 1.0
+                    self._set_error("")
                     log.info("Luna websocket connected (%s)", self.url)
                     while self._running:
                         try:
@@ -116,6 +208,7 @@ class LunaAdapter(InputAdapter):
                 self.client_count = 0
                 if not self._running:
                     break
+                self._set_error(str(exc) or exc.__class__.__name__)
                 log.debug("Luna websocket unavailable (%s): %s", self.url, exc)
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 10.0)
@@ -130,28 +223,33 @@ class LunaAdapter(InputAdapter):
     def _handle_frame(self, message: str | bytes) -> None:
         raw = message if isinstance(message, str) else message.decode("utf-8", errors="ignore")
         raw = raw.strip()
-        if not raw or raw == self._last_raw:
+        if not raw:
+            return
+        with self._stats_lock:
+            self.received += 1
+            self.last_raw = raw[:400]
+        if raw == self._last_raw:
             return
         self._last_raw = raw
         self._handle_text(raw)
 
     def _handle_text(self, raw: str) -> None:
         if is_renpy_exception(raw):
-            self.notify_filtered("renpy_exception", raw)
+            self._note_filtered("renpy_exception", raw)
             return
         try:
             dialogue = self.parser.parse(raw, source=self.name)
         except Exception:
             log.exception("Luna parse error (swallowed)")
-            self.notify_filtered("parse_error", raw)
+            self._note_filtered("parse_error", raw)
             return
 
         if not dialogue.is_voiceable:
             reason = "garbage" if has_hook_markup(raw) else "not_voiceable"
-            self.notify_filtered(reason, raw)
+            self._note_filtered(reason, raw)
             return
         if len(dialogue.text) < settings.min_text_length:
-            self.notify_filtered("too_short", raw)
+            self._note_filtered("too_short", raw)
             return
 
         key = (dialogue.speaker, dialogue.text.casefold())
@@ -159,6 +257,7 @@ class LunaAdapter(InputAdapter):
             return
         self._last_key = key
 
+        self._note_line(dialogue)
         log.debug("Luna -> %s: %s", dialogue.speaker, dialogue.text[:60])
         try:
             self.on_dialogue(dialogue)

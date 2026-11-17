@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import sys
 import threading
 import time
@@ -15,6 +16,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from . import luna_games, luna_probe
 from .adapters import ClipboardAdapter, LunaAdapter
 from .auto_forward import HOTKEY_OPTIONS, AutoForward
 from .blacklist import Blacklist, is_renpy_exception
@@ -30,6 +32,10 @@ from .tts.qwen import Qwen3Backend
 from .tts.voice_manager import VoiceManager
 
 log = logging.getLogger(__name__)
+
+# How many detected windows the Game attach card receives per group. The GUI
+# shows the matched ones first; this is only a payload cap.
+_MAX_HINT_WINDOWS = 4
 
 
 # ----------------------------------------------------------------------
@@ -104,6 +110,7 @@ class SettingsBody(BaseModel):
     poll_interval: float | None = None
     hook_mode: str | None = None
     luna_ws_url: str | None = None
+    luna_exe: str | None = None
     hook_dedup_window: float | None = None
     actor_names: str | None = None
     auto_forward_enabled: bool | None = None
@@ -111,6 +118,12 @@ class SettingsBody(BaseModel):
     auto_forward_delay: float | None = None
     auto_forward_hotkey: str | None = None
     auto_forward_capture_hotkey: str | None = None
+
+
+class StartLunaGameBody(BaseModel):
+    """A game id from LunaTranslator's own game manager."""
+
+    uid: str = Field(..., min_length=1)
 
 
 class OpenAISpeechBody(BaseModel):
@@ -325,6 +338,295 @@ class NovaApp:
             if not duplicate:
                 self._last_dialogue = (key, dialogue.source, now)
         return duplicate
+
+    # -- Luna diagnostics ------------------------------------------------
+
+    def hook_names(self) -> list[dict[str, object]]:
+        """Speaker names the hook delivered, flagged registered or not."""
+        registered = {name.casefold() for name in self.registry.names()}
+        seen = self.luna.names_seen() if self.luna else []
+        return [
+            {**item, "registered": str(item["name"]).casefold() in registered}
+            for item in seen
+        ]
+
+    def luna_status(self) -> dict[str, Any]:
+        """Everything the GUI's Luna card shows, including process detection."""
+        mode = self._hook_mode()
+        if self.luna is not None:
+            state = self.luna.state()
+        else:
+            state = {
+                "running": False,
+                "connected": False,
+                "url": settings.luna_ws_url,
+                "clients": 0,
+                "received": 0,
+                "dropped": 0,
+                "last_raw": "",
+                "last_line": None,
+                "last_filtered": "",
+                "last_error": "",
+                "names": [],
+            }
+        probe = luna_probe.probe_luna(settings.luna_ws_url)
+        exe = (settings.luna_exe or "").strip()
+        exe_exists = bool(exe) and Path(exe).expanduser().is_file()
+        hint = luna_probe.describe_state(
+            mode=mode,
+            adapter_running=bool(state["running"]),
+            connected=bool(state["connected"]),
+            server_up=bool(probe["server_up"]),
+            process_running=bool(probe["process_running"]),
+            host=str(probe["host"]),
+            port=int(probe["port"]),
+        )
+        return {
+            "available": True,
+            "mode": mode,
+            "url": state["url"],
+            "host": probe["host"],
+            "port": probe["port"],
+            "adapter_running": state["running"],
+            "connected": state["connected"],
+            "clients": state["clients"],
+            "received": state["received"],
+            "dropped": state["dropped"],
+            "last_raw": state["last_raw"],
+            "last_line": state["last_line"],
+            "last_filtered": state["last_filtered"],
+            "last_error": state["last_error"],
+            "server_up": probe["server_up"],
+            "process_running": probe["process_running"],
+            "processes": probe["processes"],
+            "luna_exe": exe,
+            "luna_exe_exists": exe_exists,
+            "can_launch": exe_exists and not probe["process_running"],
+            "hint": hint,
+            "names": self.hook_names(),
+        }
+
+    def reconnect_luna(self) -> dict[str, Any]:
+        """Force a websocket reconnect (Luna restarted, or the URL changed)."""
+        if self.luna is not None and self.luna.is_running():
+            self.luna.stop()
+        self._sync_adapters()
+        return self.luna_status()
+
+    def launch_luna(self) -> dict[str, Any]:
+        """Start the user's LunaTranslator executable as an external process.
+
+        NovaTTS never ships or embeds Luna (GPL-3.0): this only runs a path
+        the user configured in Settings, and only when Luna is not already
+        running.
+        """
+        probe = luna_probe.probe_luna(settings.luna_ws_url)
+        if probe["process_running"]:
+            return {
+                **self.luna_status(),
+                "status": "already_running",
+                "message": "Luna is already running: " + ", ".join(probe["processes"]),
+            }
+        exe = Path(settings.luna_exe).expanduser() if (settings.luna_exe or "").strip() else None
+        if exe is None or not exe.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No LunaTranslator executable configured. Set it in Settings, "
+                    "or start LunaTranslator yourself."
+                ),
+            )
+        try:
+            subprocess.Popen(
+                [str(exe)],
+                cwd=str(exe.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not start Luna: {exc}") from exc
+        return {
+            **self.luna_status(),
+            "status": "launched",
+            "message": "LunaTranslator started — attach the game process inside Luna.",
+        }
+
+    # -- Luna level 2: game discovery / start-with-game -------------------
+
+    def luna_games(self) -> dict[str, Any]:
+        """Running game windows plus the games Luna itself knows about.
+
+        Luna's game list is read from its ``userconfig`` folder; nothing is
+        written and no game process is touched.
+        """
+        probe = luna_probe.probe_luna(settings.luna_ws_url)
+        exe = (settings.luna_exe or "").strip()
+        exe_path = Path(exe).expanduser() if exe else None
+        exe_exists = bool(exe_path and exe_path.is_file())
+        store = luna_games.read_game_store(exe)
+        known: list[luna_games.LunaGame] = store["games"]
+
+        windows = luna_games.list_game_windows()
+        running: set[str] = set()
+        matched: list[dict[str, Any]] = []
+        unmatched: list[dict[str, Any]] = []
+        for window in windows:
+            path = luna_games.normalize_path(str(window.get("exe", "")))
+            if path:
+                running.add(path)
+            match = luna_games.match_game(known, str(window.get("exe", "")))
+            window["uid"] = match.uid if match else None
+            window["luna_title"] = match.title if match else ""
+            window["known"] = match is not None
+            (matched if match else unmatched).append(window)
+
+        games = [
+            {
+                "uid": game.uid,
+                "title": game.title,
+                "path": game.path,
+                "running": luna_games.normalize_path(game.path) in running,
+            }
+            for game in known
+        ]
+
+        luna_running = bool(probe["process_running"])
+        can_launch = exe_exists and not luna_running
+        if not exe_exists:
+            hint = (
+                "Set the LunaTranslator executable in Settings to start Luna or "
+                "a game from here."
+            )
+        elif luna_running:
+            hint = (
+                "Luna is running — use Show Luna and attach the game inside "
+                "Luna's own window; Luna has no external attach command."
+            )
+        elif games:
+            hint = (
+                "Pick a game to start LunaTranslator and the game in one step, "
+                "or start Luna alone."
+            )
+        else:
+            hint = (
+                "Luna's game list was not found next to the executable. Add the "
+                "game in Luna's game manager once, or start Luna alone."
+            )
+
+        return {
+            "available": True,
+            "luna_exe": exe,
+            "luna_exe_exists": exe_exists,
+            "luna_running": luna_running,
+            "processes": probe["processes"],
+            "config_dir": store["config_dir"],
+            "store_file": store["file"],
+            "store_error": store["error"],
+            "can_launch": can_launch,
+            "can_start_game": can_launch and bool(games),
+            "games": games,
+            "windows": matched[:_MAX_HINT_WINDOWS],
+            "other_windows": unmatched[:_MAX_HINT_WINDOWS],
+            "hint": hint,
+        }
+
+    def start_luna_game(self, uid: str) -> dict[str, Any]:
+        """Launch LunaTranslator *and* one of its games via ``--Exec <uid>``.
+
+        ``--Exec`` is Luna's own entry point: Luna starts the game from its
+        game manager and hooks it. NovaTTS only passes the id, so the game is
+        still launched and hooked by Luna (GPL-3.0), not by NovaTTS.
+        """
+        store = luna_games.read_game_store(settings.luna_exe)
+        game = next((g for g in store["games"] if g.uid == uid), None)
+        if game is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Unknown Luna game id. Refresh the game list, or add the game "
+                    "in LunaTranslator's game manager."
+                ),
+            )
+
+        probe = luna_probe.probe_luna(settings.luna_ws_url)
+        if probe["process_running"]:
+            return {
+                **self.luna_games(),
+                "status": "already_running",
+                "message": (
+                    "Luna is already running. Starting it again would launch the "
+                    "game twice — use Show Luna and attach the game there."
+                ),
+            }
+
+        wanted = luna_games.normalize_path(game.path)
+        for window in luna_games.list_game_windows():
+            if luna_games.normalize_path(str(window.get("exe", ""))) == wanted:
+                return {
+                    **self.luna_games(),
+                    "status": "game_running",
+                    "message": (
+                        f"{game.title} is already running. Open Luna and attach it "
+                        "there; Luna cannot attach to a running game from outside."
+                    ),
+                }
+
+        exe = Path(settings.luna_exe).expanduser() if (settings.luna_exe or "").strip() else None
+        if exe is None or not exe.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No LunaTranslator executable configured. Set it in Settings, "
+                    "or start LunaTranslator yourself."
+                ),
+            )
+        try:
+            subprocess.Popen(
+                [str(exe), "--Exec", game.uid],
+                cwd=str(exe.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not start Luna: {exc}") from exc
+
+        return {
+            **self.luna_games(),
+            "status": "launched",
+            "message": (
+                f"LunaTranslator started with {game.title}. Luna launches and "
+                "hooks the game; keep Hook mode on 'both' or 'luna'."
+            ),
+        }
+
+    def focus_luna(self) -> dict[str, Any]:
+        """Bring an already running LunaTranslator window to the front."""
+        probe = luna_probe.probe_luna(settings.luna_ws_url)
+        if not probe["process_running"]:
+            return {
+                **self.luna_status(),
+                "status": "not_running",
+                "message": "LunaTranslator is not running — start it first.",
+            }
+        result = luna_games.focus_luna_window()
+        if result["raised"]:
+            status = "focused"
+            message = "Luna is in the foreground — attach the game inside Luna."
+        elif result["found"]:
+            status = "found"
+            message = (
+                "Luna's window exists but Windows refused to raise it. Click it "
+                "on the taskbar, then attach the game."
+            )
+        else:
+            status = "no_window"
+            message = (
+                "No Luna window found (it may be hidden in the tray). Open Luna "
+                "from the tray icon, then attach the game."
+            )
+        return {**self.luna_status(), "status": status, "message": message}
 
     def _on_auto_forward_capture(self, _title: str) -> None:
         """Persist a target captured with the global capture hotkey."""
@@ -663,6 +965,8 @@ class NovaApp:
             self.clipboard.set_known_speakers(self.registry.names())
         if self.luna:
             self.luna.set_known_speakers(self.registry.names())
+            # Seen names and counters belong to the previous game's registry.
+            self.luna.reset_stats()
         # Every game can remember its own game window; without a saved one the
         # global target stays in effect.
         self.auto_forward.target = self.effective_auto_forward_target()
@@ -679,6 +983,8 @@ class NovaApp:
             if spk.voice and spk.voice not in voice_set
         ]
         imp = self.qwen_mgr.import_status()
+        luna_state = self.luna.state() if self.luna else {}
+        hook_host, hook_port = luna_probe.parse_ws_endpoint(settings.luna_ws_url)
         voice_used: dict[str, list[str]] = {}
         for spk in self.registry.all():
             if spk.voice:
@@ -694,6 +1000,11 @@ class NovaApp:
             "game": self.games.active(),
             "games": self.games.list_games(),
             "hook_mode": self._hook_mode(),
+            "hook_host": hook_host,
+            "hook_port": hook_port,
+            "hook_clients": int(luna_state.get("clients", 0)),
+            "hook_dropped": int(luna_state.get("dropped", 0)),
+            "hook_last_raw": str(luna_state.get("last_raw", "")),
             "clipboard": self.clipboard.is_running() if self.clipboard else False,
             "luna": self.luna.is_running() if self.luna else False,
             "luna_connected": bool(self.luna and self.luna.connected),
@@ -893,6 +1204,61 @@ async def status() -> dict[str, Any]:
 @app.get("/events")
 async def events(limit: int = 100) -> list[dict[str, object]]:
     return get_runtime().recent_events(limit)
+
+
+# ----------------------------------------------------------------------
+# LunaTranslator hook (external GPL process — see AGENTS.md)
+# ----------------------------------------------------------------------
+
+
+@app.get("/luna/status")
+def luna_status() -> dict[str, Any]:
+    """Luna connection state plus process/port detection for the GUI.
+
+    Sync on purpose: the TCP probe and process scan are blocking, so FastAPI
+    runs this in its threadpool instead of on the event loop.
+    """
+    return get_runtime().luna_status()
+
+
+@app.get("/hook/names")
+def hook_names() -> dict[str, Any]:
+    """Speaker names the hook delivered, with a registered flag."""
+    return {"names": get_runtime().hook_names()}
+
+
+@app.post("/luna/reconnect")
+def luna_reconnect() -> dict[str, Any]:
+    """Drop the websocket and reconnect (after starting or restarting Luna)."""
+    return get_runtime().reconnect_luna()
+
+
+@app.post("/luna/launch")
+def luna_launch() -> dict[str, Any]:
+    """Start the user-configured LunaTranslator executable, if any."""
+    return get_runtime().launch_luna()
+
+
+@app.get("/luna/games")
+def luna_games_route() -> dict[str, Any]:
+    """Running game windows plus the games in Luna's own game manager.
+
+    Sync on purpose: window enumeration and reading Luna's game list block, so
+    FastAPI runs this in its threadpool.
+    """
+    return get_runtime().luna_games()
+
+
+@app.post("/luna/start-game")
+def luna_start_game(body: StartLunaGameBody) -> dict[str, Any]:
+    """Start LunaTranslator together with one of its games (``--Exec``)."""
+    return get_runtime().start_luna_game(body.uid)
+
+
+@app.post("/luna/focus")
+def luna_focus() -> dict[str, Any]:
+    """Raise a running LunaTranslator window so the user can attach the game."""
+    return get_runtime().focus_luna()
 
 
 @app.post("/speak")
@@ -1424,6 +1790,7 @@ _SETTINGS_ENV_MAP: dict[str, str] = {
     "poll_interval": "NOVATTS_POLL_INTERVAL",
     "hook_mode": "NOVATTS_HOOK_MODE",
     "luna_ws_url": "NOVATTS_LUNA_WS_URL",
+    "luna_exe": "NOVATTS_LUNA_EXE",
     "hook_dedup_window": "NOVATTS_HOOK_DEDUP_WINDOW",
     "actor_names": "NOVATTS_ACTOR_NAMES",
     "auto_forward_enabled": "NOVATTS_AUTO_FORWARD_ENABLED",
@@ -1470,6 +1837,7 @@ def _settings_snapshot() -> dict[str, Any]:
         "poll_interval": settings.poll_interval,
         "hook_mode": settings.hook_mode,
         "luna_ws_url": settings.luna_ws_url,
+        "luna_exe": settings.luna_exe,
         "hook_dedup_window": settings.hook_dedup_window,
         "actor_names": settings.actor_names,
         "qwen_autostart": settings.qwen_autostart,

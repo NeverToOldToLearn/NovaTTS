@@ -20,9 +20,30 @@ The app watches the clipboard for dialogue lines (RenPy-style `copy_text_to_clip
 speaks them automatically, snapping to the right voice from your mapping. Works out of the
 box with:
 
-- **Luna Hook** — hooks Unity games and hands text to the clipboard; NovaTTS reads it and speaks.
+- **Luna Hook** — reads LunaTranslator's own websocket stream (Unity, RPG Maker, Tyrano and
+  many other engines), with process detection, a one-click *Start Luna*, and game detection
+  from Luna's own game list. See [docs/LUNA.md](docs/LUNA.md).
 - **Any app with a text to speech option** — including the built-in TTS of browsers and other tools.
 - **OpenAI-compatible clients** — see below.
+
+NovaTTS never bundles or injects Luna: it stays a separate, user-installed program, which is
+what keeps NovaTTS MIT-licensed. If Luna is closed, clipboard capture keeps working.
+
+### LunaTranslator hook (optional, external)
+Install LunaTranslator separately, attach the game inside Luna, and enable its websocket
+server (`networktcpenable`, default port **2333**). NovaTTS then streams:
+
+| Setting | Default |
+| --- | --- |
+| Hook mode | `both` — Luna + clipboard, duplicates spoken once |
+| Websocket URL | `ws://127.0.0.1:2333/api/ws/text/origin` |
+| Actor name codes | empty — map RPG Maker placeholders like `1=Rick,2=Otsu` |
+
+The Dashboard's Luna card reports whether Luna is running, whether its port answers, the last
+line and any unregistered speaker names. The **Game attach** card lists game windows that are
+running and the games in Luna's own list; *Start with Luna* starts Luna and the game in one step
+through Luna's `--Exec` argument. Attaching an already running game stays a step inside Luna's
+window — see [docs/LUNA.md](docs/LUNA.md) for why.
 
 ### OpenAI-compatible endpoint (no setup required)
 NovaTTS exposes a drop-in OpenAI `/v1/audio/speech` endpoint. Point any app that supports
@@ -115,6 +136,8 @@ The dashboard shows progress.
 
 - **ServeurpersoCom** for providing qwentts.cpp: https://github.com/ServeurpersoCom/qwentts.cpp
 - **Team Qwen3** for such a capable model with so little overhead.
+- **HIllya51** for **LunaTranslator / LunaHook** (GPL-3.0), whose websocket stream NovaTTS
+  reads as an external process: https://github.com/HIllya51/LunaTranslator
 - **OpenCode and Muse/Meta AI** — without AI this project would never have seen the light of
   day. Big shoutout for keeping me going.
 

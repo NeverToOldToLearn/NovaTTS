@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { api, type AutoForwardStatus, type QwenStatus } from "../api";
   import { openCutter } from "../cutter/tauri";
-  import { luna, type HookName, type LunaStatus } from "../luna";
+  import { luna, type HookMode, type HookName, type LunaGames, type LunaStatus } from "../luna";
   import type { EventEntry, ServerStatus } from "../types";
 
   // ---------------------------------------------------------------------------
@@ -19,9 +19,13 @@
     autoForward: true,
     import: true,
     log: true,
-    // Luna-Hook is on hold. The connection points exist; set this to true to
-    // preview the card once the backend integration lands.
-    luna: false,
+    // Luna is an external process; the card shows its connection state and
+    // stays useful even when Luna is closed (clipboard keeps working).
+    luna: true,
+    // Game windows and Luna's own game list. Starting Luna *with* a game uses
+    // Luna's `--Exec` argument; attaching a running game stays a step inside
+    // Luna's window.
+    lunaGames: true,
   });
 
   let health: { qwen: boolean; status: string } | null = $state(null);
@@ -40,6 +44,106 @@
   let cutterMsg = $state("");
   let lunaStatus: LunaStatus | null = $state(null);
   let lunaNames: HookName[] = $state([]);
+  let lunaBusy = $state(false);
+  let lunaMsg = $state("");
+  let lunaGames: LunaGames | null = $state(null);
+  let gamesBusy = $state(false);
+  let gamesMsg = $state("");
+  // Game discovery runs on a slower cadence than the status poll: it scans
+  // windows and reads Luna's game list from disk.
+  let gamesTick = 0;
+
+  const unregisteredNames = $derived(lunaNames.filter((n) => !n.registered));
+
+  // --- Luna hook -------------------------------------------------------------
+  const lunaPill = (s: LunaStatus | null) => {
+    if (!s?.available) return "unavailable";
+    if (s.connected) return "connected";
+    if (s.serverUp) return "server up";
+    if (s.processRunning) return "luna running";
+    return "offline";
+  };
+
+  const applyLuna = (s: LunaStatus | null) => {
+    if (s) lunaStatus = s;
+  };
+
+  const setLunaMode = async (mode: HookMode) => {
+    lunaBusy = true; lunaMsg = "";
+    try {
+      const s = await luna.setMode(mode);
+      applyLuna(s);
+      lunaMsg = s ? `Hook mode saved: ${mode}.` : "Could not change the hook mode.";
+    } catch (e) {
+      lunaMsg = `Hook mode failed: ${(e as Error).message}`;
+    }
+    lunaBusy = false;
+  };
+
+  const reconnectLuna = async () => {
+    lunaBusy = true; lunaMsg = "";
+    try {
+      const s = await luna.reconnect();
+      applyLuna(s);
+      lunaMsg = s?.connected ? "Reconnected to Luna." : "Reconnect requested — Luna is not answering yet.";
+    } catch (e) {
+      lunaMsg = `Reconnect failed: ${(e as Error).message}`;
+    }
+    lunaBusy = false;
+  };
+
+  const launchLuna = async () => {
+    lunaBusy = true; lunaMsg = "";
+    try {
+      const r = await luna.launch();
+      applyLuna(r.state);
+      lunaMsg = r.message || r.status;
+    } catch (e) {
+      lunaMsg = `Start failed: ${(e as Error).message}`;
+    }
+    lunaBusy = false;
+    gamesTick = 0;
+  };
+
+  // --- Luna game attach ------------------------------------------------------
+  const refreshGames = async () => {
+    gamesBusy = true; gamesMsg = "";
+    try {
+      lunaGames = await luna.games();
+    } catch (e) {
+      gamesMsg = `Game list failed: ${(e as Error).message}`;
+    }
+    gamesBusy = false;
+    gamesTick = 0;
+  };
+
+  const showLuna = async () => {
+    gamesBusy = true; gamesMsg = "";
+    try {
+      const r = await luna.focus();
+      applyLuna(r.state);
+      gamesMsg = r.message || r.status;
+    } catch (e) {
+      gamesMsg = `Show Luna failed: ${(e as Error).message}`;
+    }
+    gamesBusy = false;
+    gamesTick = 0;
+  };
+
+  const startWithGame = async (uid: string) => {
+    gamesBusy = true; gamesMsg = "";
+    try {
+      const r = await luna.startGame(uid);
+      if (r.state) lunaGames = r.state;
+      gamesMsg = r.message || r.status;
+      // Luna needs a moment to boot before its websocket answers.
+      setTimeout(poll, 4000);
+    } catch (e) {
+      gamesMsg = `Start failed: ${(e as Error).message}`;
+    }
+    gamesBusy = false;
+    gamesTick = 0;
+  };
 
   const imp = $derived.by(() => status?.import_status ?? null);
 
@@ -161,6 +265,16 @@
     if (logging) { try { events = await api.events(80); } catch {} }
     if (sections.luna) {
       try { lunaStatus = await luna.status(); lunaNames = await luna.names(); } catch {}
+    }
+    if (sections.lunaGames) {
+      if (!sections.luna) {
+        try { lunaStatus = await luna.status(); } catch {}
+      }
+      gamesTick += 1;
+      if (!lunaGames || gamesTick >= 4) {
+        gamesTick = 0;
+        try { lunaGames = await luna.games(); } catch {}
+      }
     }
   };
 
@@ -331,21 +445,147 @@
         <div class="section">
           <div class="panel-head">
             <h3>Luna Hook</h3>
-            <span class="pill" class:ok={lunaStatus?.available}>{lunaStatus?.available ? "connected" : "not available"}</span>
+            <span class="pill" class:ok={lunaStatus?.connected}>{lunaPill(lunaStatus)}</span>
           </div>
           {#if lunaStatus?.available}
-            <div class="row"><span class="k">Mode</span><span>{lunaStatus.mode}</span></div>
-            <div class="row"><span class="k">Endpoint</span><span class="mono small">{lunaStatus.host}:{lunaStatus.port}</span></div>
-            <div class="row"><span class="k">Clients</span><span>{lunaStatus.clients}</span><span class="k">Dropped</span><span>{lunaStatus.dropped}</span></div>
-            {#if lunaStatus.lastRaw}<div class="mono small wrap">last: {lunaStatus.lastRaw}</div>{/if}
-            {#if lunaNames.length}
-              <div class="mono small wrap">{lunaNames.length} unregistered name(s): {lunaNames.map((n) => n.name).join(", ")}</div>
+            <div class="row">
+              <label class="af-inline">
+                <span class="k">Mode</span>
+                <select
+                  class="field sm"
+                  value={lunaStatus.mode}
+                  onchange={(e) => setLunaMode((e.target as HTMLSelectElement).value as HookMode)}
+                  disabled={lunaBusy}
+                >
+                  <option value="both">both (dedup)</option>
+                  <option value="luna">luna only</option>
+                  <option value="clipboard">clipboard only</option>
+                </select>
+              </label>
+              <button class="ghost" onclick={reconnectLuna} disabled={lunaBusy}>{lunaBusy ? "…" : "Reconnect"}</button>
+              <button
+                class="ghost"
+                onclick={launchLuna}
+                disabled={lunaBusy || !lunaStatus.canLaunch}
+                title={lunaStatus.canLaunch
+                  ? `Start ${lunaStatus.lunaExe}`
+                  : "Set the LunaTranslator executable under Settings to enable this button"}
+              >Start Luna</button>
+            </div>
+            <div class="row">
+              <span class="k">Endpoint</span>
+              <span class="mono small">{lunaStatus.host}:{lunaStatus.port}</span>
+              <span class="k">Adapter</span>
+              <span>{lunaStatus.adapterRunning ? (lunaStatus.connected ? "listening" : "reconnecting") : "stopped"}</span>
+            </div>
+            <div class="row">
+              <span class="k">Frames</span><span>{lunaStatus.received}</span>
+              <span class="k">Dropped</span><span>{lunaStatus.dropped}</span>
+              {#if lunaStatus.lastFiltered}<span class="k">Last drop</span><span>{lunaStatus.lastFiltered}</span>{/if}
+            </div>
+            {#if lunaStatus.lastLine}
+              <div class="mono small wrap">
+                last: {lunaStatus.lastLine.speaker ?? "narrator"} — {lunaStatus.lastLine.text}
+              </div>
+            {:else if lunaStatus.lastRaw}
+              <div class="mono small wrap">last raw: {lunaStatus.lastRaw}</div>
             {/if}
+            {#if lunaStatus.lastError}<p class="err">{lunaStatus.lastError}</p>{/if}
+            {#if lunaStatus.processes.length}
+              <span class="hint mono small">detected: {lunaStatus.processes.join(", ")}</span>
+            {/if}
+            {#if unregisteredNames.length}
+              <span class="hint">
+                {unregisteredNames.length} unregistered name(s):
+                {unregisteredNames.map((n) => `${n.name}${n.count ? ` (${n.count})` : ""}`).join(", ")}
+                — add them under Characters to give them a voice.
+              </span>
+            {/if}
+            {#if lunaStatus.hint}<p class="hint">{lunaStatus.hint}</p>{/if}
+            {#if lunaMsg}<span class="hint">{lunaMsg}</span>{/if}
           {:else}
-            <p class="hint">Luna-Hook is not active in this build. The connection points are ready and will light up when the backend integration lands.</p>
+            <p class="hint">Luna is not reachable from the backend. The clipboard keeps working; start NovaTTS and reload.</p>
           {/if}
         </div>
       {/if}
+
+    {#if sections.lunaGames}
+      <div class="section">
+        <div class="panel-head">
+          <h3>Game attach (Luna)</h3>
+          <span class="pill" class:ok={!!lunaStatus?.processRunning}>
+            {lunaStatus?.processRunning ? "luna running" : "luna closed"}
+          </span>
+        </div>
+        {#if lunaGames?.available}
+          <p class="hint">
+            NovaTTS can start Luna together with a game from Luna's own list. Attaching a game
+            that is already running stays a step inside Luna's window — Luna has no external
+            attach command.
+          </p>
+          {#if lunaGames.windows.length}
+            <span class="k">Running now — in Luna's game list</span>
+            {#each lunaGames.windows.slice(0, 4) as w (w.pid)}
+              <div class="row">
+                <span class="mono small wrap">{w.title}</span>
+                <span class="k">{w.name} · {w.lunaTitle}</span>
+              </div>
+            {/each}
+          {:else if lunaGames.otherWindows.length}
+            <span class="k">Running windows not in Luna's game list</span>
+            {#each lunaGames.otherWindows.slice(0, 2) as w (w.pid)}
+              <div class="row">
+                <span class="mono small wrap">{w.title}</span>
+                <span class="k">{w.name}</span>
+              </div>
+            {/each}
+            <span class="hint">
+              Add the game once in Luna's game manager so NovaTTS recognises it next time.
+            </span>
+          {:else}
+            <span class="hint">No game window detected right now.</span>
+          {/if}
+          <div class="row">
+            <button class="ghost" onclick={showLuna} disabled={gamesBusy || !lunaStatus?.processRunning}>
+              Show Luna
+            </button>
+            <span class="hint">then use Luna's “Attach process” on the game.</span>
+          </div>
+          {#if lunaGames.games.length}
+            <span class="k">Luna's game list ({lunaGames.games.length})</span>
+            {#each lunaGames.games.slice(0, 6) as g (g.uid)}
+              <div class="row">
+                <span class="mono small">{g.title}</span>
+                {#if g.running}<span class="k">running</span>{/if}
+                <button
+                  class="ghost"
+                  onclick={() => startWithGame(g.uid)}
+                  disabled={gamesBusy || g.running || !lunaStatus?.lunaExeExists || !!lunaStatus?.processRunning}
+                  title={g.running
+                    ? "This game is already running — attach it inside Luna"
+                    : "Start LunaTranslator and let Luna launch and hook this game (--Exec)"}
+                >Start with Luna</button>
+              </div>
+            {/each}
+            {#if lunaGames.games.length > 6}
+              <span class="hint">…and {lunaGames.games.length - 6} more in Luna's game manager.</span>
+            {/if}
+          {:else if lunaGames.storeError}
+            <span class="hint">{lunaGames.storeError}</span>
+          {/if}
+          <div class="row">
+            <button class="ghost" onclick={refreshGames} disabled={gamesBusy}>
+              {gamesBusy ? "…" : "Refresh games"}
+            </button>
+            {#if lunaGames.storeFile}<span class="mono small wrap">{lunaGames.storeFile}</span>{/if}
+          </div>
+          {#if lunaGames.hint}<p class="hint">{lunaGames.hint}</p>{/if}
+          {#if gamesMsg}<span class="hint">{gamesMsg}</span>{/if}
+        {:else}
+          <p class="hint">Game detection is not available from this backend.</p>
+        {/if}
+      </div>
+    {/if}
     </div>
 
     <div class="dash-col">

@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { api, type AutoForwardStatus } from "../api";
   import { openCutter } from "../cutter/tauri";
+  import { luna } from "../luna";
   import type { PathStatus, SettingsData, SettingsResponse } from "../types";
   import PathField from "./PathField.svelte";
 
@@ -21,6 +22,20 @@
   let afWindows: string[] = $state([]);
   let afBusy = $state(false);
   let afMsg = $state("");
+
+  let hookBusy = $state(false);
+  let hookMsg = $state("");
+
+  const testLuna = async () => {
+    hookBusy = true; hookMsg = "";
+    try {
+      const s = await luna.status();
+      hookMsg = s.available ? s.hint : "Backend not reachable — start NovaTTS first.";
+    } catch (e) {
+      hookMsg = `Test failed: ${(e as Error).message}`;
+    }
+    hookBusy = false;
+  };
 
   const loadAutoForward = async () => {
     try {
@@ -127,7 +142,7 @@
     saving = true; err = ""; info = "";
     try {
       const res = await api.updateSettings(form);
-      info = "Settings saved to .env — restart backend/Qwen to apply.";
+      info = "Settings saved to .env — hook changes apply now; engine paths need a restart.";
       pathStatus = res.path_status;
       form = { ...res.settings };
     } catch (e) {
@@ -333,6 +348,59 @@
         <span class="fk">Clipboard poll (s)</span>
         <input class="field sm" type="number" bind:value={form.poll_interval} min="0.05" max="2" step="0.05" />
       </label>
+    </div>
+  </div>
+
+  <div class="section">
+    <h3>Text hooks (Luna)</h3>
+    <p class="muted small">
+      NovaTTS reads LunaTranslator's own websocket; Luna stays a separate program that you install and
+      start yourself (nothing is bundled). Clipboard lines keep working when Luna is closed. Use
+      <code>both</code> so a line delivered by Luna and by the clipboard is spoken once. NovaTTS can
+      also start Luna together with a game from Luna's own list; attaching an already running game
+      stays a step inside Luna.
+    </p>
+    <div class="form-grid">
+      <label class="field-row">
+        <span class="fk">Hook mode</span>
+        <select class="field" bind:value={form.hook_mode}>
+          <option value="both">both — Luna + clipboard (dedup)</option>
+          <option value="luna">luna — websocket only</option>
+          <option value="clipboard">clipboard — RenPy/Luna clipboard only</option>
+        </select>
+      </label>
+      <label class="field-row">
+        <span class="fk">Luna websocket URL</span>
+        <input
+          class="field"
+          bind:value={form.luna_ws_url}
+          placeholder="ws://127.0.0.1:2333/api/ws/text/origin"
+          spellcheck="false"
+        />
+      </label>
+      <label class="field-row">
+        <span class="fk">Actor name codes</span>
+        <input
+          class="field"
+          bind:value={form.actor_names}
+          placeholder="1=Rick,2=Otsu — RPG Maker \n[1] placeholders"
+          spellcheck="false"
+        />
+      </label>
+      <PathField
+        label="LunaTranslator executable"
+        kind="exe"
+        bind:value={form.luna_exe}
+        placeholder="optional — enables Start Luna and game detection"
+      />
+      <label class="field-row">
+        <span class="fk">Dedup window (s)</span>
+        <input class="field sm" type="number" bind:value={form.hook_dedup_window} min="0" max="30" step="0.5" />
+      </label>
+    </div>
+    <div class="actions">
+      <button class="ghost" onclick={testLuna} disabled={hookBusy}>{hookBusy ? "…" : "Test Luna connection"}</button>
+      {#if hookMsg}<span class="muted small">{hookMsg}</span>{/if}
     </div>
   </div>
 

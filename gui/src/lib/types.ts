@@ -102,6 +102,16 @@ export interface SettingsData {
   qwen_timeout: number;
   qwen_extra_args: string;
   poll_interval: number;
+  /** "clipboard", "luna" or "both". */
+  hook_mode: string;
+  /** LunaTranslator websocket, e.g. ws://127.0.0.1:2333/api/ws/text/origin. */
+  luna_ws_url: string;
+  /** Optional LunaTranslator.exe path used by the Start Luna button. */
+  luna_exe: string;
+  /** Seconds in which the same line from the other adapter is ignored. */
+  hook_dedup_window: number;
+  /** RPG Maker actor placeholders, e.g. "1=Rick,2=Otsu". */
+  actor_names: string;
   qwen_autostart: boolean;
   qwen_auto_import_samples: boolean;
   auto_forward_enabled: boolean;

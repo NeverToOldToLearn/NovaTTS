@@ -218,6 +218,10 @@ class Settings(BaseSettings):
     # game-specific, so map the codes here: "1=Rick,2=Otsu". Leave empty to
     # drop the placeholder; a tagged line then falls back to the narrator.
     actor_names: str = ""
+    # Optional path to LunaTranslator.exe (or LunaHost.exe) used by the GUI's
+    # one-click "Start Luna" button. NovaTTS never bundles Luna: leaving this
+    # empty is normal and only disables that button.
+    luna_exe: str = ""
 
     @field_validator("luna_ws_url", mode="before")
     @classmethod
