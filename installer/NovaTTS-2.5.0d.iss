@@ -1,4 +1,4 @@
-﻿; NovaTTS 2.5.0d - Inno Setup installer
+; NovaTTS 2.5.0d - Inno Setup installer
 ;
 ; Per-user install to %LOCALAPPDATA%\NovaTTS (same AppId as 2.5.0b, so it
 ; upgrades in place). The heavy AI-tools build (Vulkan SDK, whisper.cpp,
@@ -59,9 +59,17 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; artefacts or machine-specific .env. Program files are replaced on upgrade.
 Source: "{#MyPayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "data\*"
 
-; Default data templates: install on a fresh install, but never clobber the
-; user's speakers.json, emotion maps, game links or active game on upgrade.
-Source: "{#MyPayloadDir}\data\*"; DestDir: "{app}\data"; Flags: onlyifdoesntexist recursesubdirs createallsubdirs
+; User and runtime data: install on a fresh install, never clobber the user's
+; speakers.json, emotion aliases/sound map, game links or active game on upgrade.
+Source: "{#MyPayloadDir}\data\*"; DestDir: "{app}\data"; Flags: onlyifdoesntexist recursesubdirs createallsubdirs; Excludes: "emotion_patterns.json,emotion_aliases.json.example,emotion_sound_map.json.example,README.md"
+
+; Shipped data defaults: versioned with the app and never written by the app
+; itself, so an upgrade MUST replace them (otherwise a frozen backend keeps
+; reading an old emotion_patterns.json from a previous install).
+Source: "{#MyPayloadDir}\data\emotion_patterns.json"; DestDir: "{app}\data"; Flags: ignoreversion
+Source: "{#MyPayloadDir}\data\emotion_aliases.json.example"; DestDir: "{app}\data"; Flags: ignoreversion
+Source: "{#MyPayloadDir}\data\emotion_sound_map.json.example"; DestDir: "{app}\data"; Flags: ignoreversion
+Source: "{#MyPayloadDir}\data\README.md"; DestDir: "{app}\data"; Flags: ignoreversion
 
 [Dirs]
 Name: "{app}\data\cache"
@@ -74,7 +82,9 @@ Name: "{app}\logs"
 [Icons]
 Name: "{group}\NovaTTS"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\installer\novatts.ico"
 Name: "{group}\NovaTTS (console)"; Filename: "{app}\Start-NovaTTS.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\installer\novatts.ico"
-Name: "{group}\AI-tools installeren / repareren"; Filename: "{app}\Run-Install-AITools.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\installer\novatts.ico"
+; No "/" in the name: Inno turns it into a "\" subpath and the trailing space
+; makes IPersistFile::Save fail with 0x80070003 (path not found).
+Name: "{group}\AI-tools installeren of repareren"; Filename: "{app}\Run-Install-AITools.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\installer\novatts.ico"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\NovaTTS"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon; IconFilename: "{app}\installer\novatts.ico"
 
@@ -112,6 +122,23 @@ begin
       mbConfirmation, MB_YESNO);
     if Answer = IDYES then
       DelTree(ExpandConstant('{localappdata}\NovaTTS\AI-Tools'), True, True, True);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    // Inno only tracks files it installed itself. Everything the app and the
+    // AI-tools scripts created at runtime (.env, backend\, data\ caches,
+    // samples, voice design) would otherwise survive the uninstall and
+    // leave the NovaTTS folder behind.
+    DelTree(ExpandConstant('{app}'), True, True, True);
+    // The old installer's shortcut name "AI-tools installeren / repareren"
+    // turned into a "\"-subpath and left an empty "AI-tools installeren"
+    // folder inside the Start Menu group; the uninstaller already removed
+    // its own shortcuts, so drop the whole group now.
+    DelTree(ExpandConstant('{userstartmenu}\NovaTTS'), True, True, True);
   end;
 end;
 

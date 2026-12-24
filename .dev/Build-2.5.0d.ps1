@@ -10,24 +10,26 @@
     Volledige pipeline:
       1. Provision   - Tauri CLI + Inno Setup (ISCC) + 7-Zip controleren/installeren
       2. Version     - versie naar 2.5.0d in tauri.conf.json + installer/NovaTTS-2.5.0d.iss
-      3. Scaffold    - .build\payload-2.5.0c -> .build\payload-2.5.0d (bekende goeie layout)
+      3. Scaffold    - .build\payload-2.5.0c -> .build\2.5.0d\payload (bekende goeie layout),
+                        daarna ALTIJD live-sync van scripts, backend-bron en
+                        shipped data-defaults (nooit een verouderde scaffold-copy)
       4. BackendExe  - PyInstaller-freeze van de live backend/Novabackend.spec
       5. GuiExe      - Tauri release-build + NovaTTS.exe uittrekken naar payload
-      6. VerifyPayload - verboden dirs/Bestanden afwezig, binaries nieuwer dan scaffold
+      6. VerifyPayload - verboden dirs/Bestanden afwezig, live-defaults hash-gelijk
       7. CompileInno - ISCC -> dist-installer\NovaTTS-Setup-2.5.0d.exe
       8. FinalVerify  - SHA + inhoudscontrole
 
     Gebruik:
       .\.dev\Build-2.5.0d.ps1                 # alles, hervatbaar
       .\.dev\Build-2.5.0d.ps1 -FromStage 4    # hervat vanaf stage 4 (bijv. na pauze)
-      .\.dev\Build-2.5.0d.ps1 -ReuseGui       # hergebruik payload-2.5.0c NovaTTS.exe (GUI niet herbuilden)
+      .\.dev\Build-2.5.0d.ps1 -ReuseGui       # hergebruik laatste Tauri-build voor NovaTTS.exe (GUI niet herbuilden)
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('All','Provision','Version','Scaffold','BackendExe','GuiExe','VerifyPayload','CompileInno','FinalVerify')]
     [string]$FromStage = 'All',
 
-    [switch]$ReuseGui,          # hergebruik de bestaande NovaTTS.exe uit payload-2.5.0c (GUI niet herbuilden)
+    [switch]$ReuseGui,          # hergebruik de laatste Tauri-release-build voor NovaTTS.exe (GUI niet herbuilden)
     [switch]$Rebuild,           # forceer backend + GUI + installer opnieuw (negeer .ok-markers van stage 4-8)
     [string]$InnoPath = '',     # optioneel: pad naar ISCC.exe
     [string]$SevenZipPath = ''  # optioneel: pad naar 7z.exe
@@ -192,30 +194,84 @@ function Stage-Version {
 }
 
 # ===========================================================================
-# STAGE 3 — Scaffold payload uit de bekende goeie 2.5.0c-layout
+# STAGE 3 — Scaffold payload uit de bekende goeie 2.5.0c-layout + live-sync
 # ===========================================================================
+function Sync-PayloadFromLive {
+    param([string]$Dst)
+    if (-not (Test-Path $Dst)) { throw "Payload ontbreekt: $Dst" }
+
+    # The scaffold is a months-old snapshot. Everything versioned with the app
+    # (scripts, docs, config templates and shipped data defaults) must always
+    # come from the live tree, regardless of stage markers.
+    $pairs = @(
+        @("$ROOT\backend\.env.example", (Join-Path $Dst '.env.example')),
+        @("$ROOT\backend\.env.example", (Join-Path $Dst 'backend\.env.example')),
+        @("$ROOT\.dev\Write-NovaTTSEnv.ps1", (Join-Path $Dst 'Write-NovaTTSEnv.ps1')),
+        @("$ROOT\.dev\Install-AITools-Inno.ps1", (Join-Path $Dst 'Install-AITools-Inno.ps1')),
+        @("$ROOT\INSTALL.md", (Join-Path $Dst 'INSTALL.md')),
+        @("$ROOT\data\emotion_patterns.json", (Join-Path $Dst 'data\emotion_patterns.json')),
+        @("$ROOT\data\emotion_aliases.json.example", (Join-Path $Dst 'data\emotion_aliases.json.example')),
+        @("$ROOT\data\emotion_sound_map.json.example", (Join-Path $Dst 'data\emotion_sound_map.json.example')),
+        @("$ROOT\data\README.md", (Join-Path $Dst 'data\README.md'))
+    )
+    foreach ($pair in $pairs) {
+        if (-not (Test-Path $pair[0])) { throw "Live-bron ontbreekt: $($pair[0])" }
+        $parent = Split-Path -Parent $pair[1]
+        if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+        Copy-Item $pair[0] $pair[1] -Force
+    }
+
+    # "NovaTTS (console)" starts backend\run.py from this copy, so the Python
+    # sources must match the live backend too (no venv/build/dist/caches/.env).
+    $backendDst = Join-Path $Dst 'backend'
+    $backendTmp = Join-Path ([IO.Path]::GetTempPath()) "novatts-backend-src-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+    try {
+        robocopy "$ROOT\backend" $backendTmp /E /NFL /NDL /NJH /NJS /NP `
+            /XD ".venv" "venv" "build" "dist" "__pycache__" ".mypy_cache" ".ruff_cache" ".pytest_cache" `
+            /XF ".env" | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "robocopy backend-bron faalde (exit $LASTEXITCODE)" }
+        Remove-Item $backendDst -Recurse -Force
+        Move-Item $backendTmp $backendDst
+    } finally {
+        Remove-Item $backendTmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Stage-Scaffold {
-    if (Test-Done 'Scaffold') { Write-Ck "Payload-scaffold al klaar - overslaan"; return }
+    # No Test-Done short-circuit: re-running the build must refresh the payload
+    # from the live tree even when Scaffold.ok is already present.
     $src = Join-Path $ROOT '.build\payload-2.5.0c'
     $dst = Join-Path $CK 'payload'
     if (-not (Test-Path $src)) { throw "Scaffold-bron .build\payload-2.5.0c ontbreekt - kan niet worden gebouwd." }
-    if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
-    robocopy $src $dst /E /XF *.ok /XD ".build" | Out-Null
-    # The scaffold comes from an older payload and can still contain the
-    # developer's own .env.example / env-writer. Always take those from the
-    # live tree so a package never ships someone else's model paths.
-    foreach ($pair in @(
-        @("$ROOT\backend\.env.example", (Join-Path $dst '.env.example')),
-        @("$ROOT\backend\.env.example", (Join-Path $dst 'backend\.env.example')),
-        @("$ROOT\.dev\Write-NovaTTSEnv.ps1", (Join-Path $dst 'Write-NovaTTSEnv.ps1'))
-    )) {
-        if (Test-Path $pair[0]) {
-            $parent = Split-Path -Parent $pair[1]
-            if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-            Copy-Item $pair[0] $pair[1] -Force
+    # Keep already-built binaries: the 2.5.0c scaffold is months older and must
+    # never downgrade a fresh NovaTTS.exe / novatts-backend.exe.
+    $keep = Join-Path ([IO.Path]::GetTempPath()) "novatts-payload-bin-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+    New-Item -ItemType Directory -Force -Path $keep | Out-Null
+    $bins = @('NovaTTS.exe', 'resources\novatts-backend.exe')
+    try {
+        foreach ($bin in $bins) {
+            $cur = Join-Path $dst $bin
+            if (Test-Path $cur) {
+                $stash = Join-Path $keep $bin
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stash) | Out-Null
+                Copy-Item $cur $stash -Force
+            }
         }
+        if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+        robocopy $src $dst /E /XF *.ok /XD ".build" | Out-Null
+        foreach ($bin in $bins) {
+            $stash = Join-Path $keep $bin
+            $now = Join-Path $dst $bin
+            if ((Test-Path $stash) -and (-not (Test-Path $now) -or (Get-Item $stash).LastWriteTime -gt (Get-Item $now).LastWriteTime)) {
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $now) | Out-Null
+                Copy-Item $stash $now -Force
+            }
+        }
+    } finally {
+        Remove-Item $keep -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-Ck "Payload-scaffold: $CK\payload ($((Get-ChildItem $dst -Recurse -File -ErrorAction SilentlyContinue | Measure).Count) bestanden)"
+    Sync-PayloadFromLive $dst
+    Write-Ck "Payload-scaffold + live-sync: $CK\payload ($((Get-ChildItem $dst -Recurse -File -ErrorAction SilentlyContinue | Measure).Count) bestanden)"
     Mark-Done 'Scaffold'
 }
 
@@ -273,11 +329,17 @@ function Stage-BackendExe {
 function Stage-GuiExe {
     if (Test-Done 'GuiExe') { Write-Ck "GUI-exe al gebouwd - overslaan"; return }
 
-    # Fallback: payload-2.5.0c NovaTTS.exe hergebruiken?
+    # Fallback: laatste Tauri-release-build hergebruiken (GUI niet opnieuw bouwen)?
     if ($ReuseGui) {
-        $old = Join-Path "$CK\payload\NovaTTS.exe"
-        if (-not (Test-Path $old)) { Copy-Item (Join-Path "$ROOT\.build\payload-2.5.0c\NovaTTS.exe") $old -Force }
-        Write-Ck "ReuseGui: NovaTTS.exe uit payload-2.5.0c hergebruikt (GUI NIET herbuilden)"
+        $old = Join-Path $CK 'payload\NovaTTS.exe'
+        $srcGui = Join-Path $ROOT 'gui\src-tauri\target\release\novatts-gui.exe'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $old) | Out-Null
+        if (Test-Path $srcGui) {
+            Copy-Item $srcGui $old -Force
+        } elseif (-not (Test-Path $old)) {
+            Copy-Item (Join-Path "$ROOT\.build\payload-2.5.0c" 'NovaTTS.exe') $old -Force
+        }
+        Write-Ck "ReuseGui: NovaTTS.exe uit de laatste Tauri-release-build hergebruikt (GUI NIET herbuilden)"
         Mark-Done 'GuiExe'
         return
     }
@@ -357,8 +419,31 @@ function Stage-VerifyPayload {
             throw "$envFile bevat nog een gehardcodeerd developepad."
         }
     }
+    # Vangnet: geen enkele live-gesynchroniseerde default mag achterblijven op
+    # een oude scaffold-versie (dit is precies wat de emotion-bug veroorzaakte).
+    $livePairs = @(
+        @("$ROOT\backend\.env.example", '.env.example'),
+        @("$ROOT\backend\.env.example", 'backend\.env.example'),
+        @("$ROOT\.dev\Write-NovaTTSEnv.ps1", 'Write-NovaTTSEnv.ps1'),
+        @("$ROOT\.dev\Install-AITools-Inno.ps1", 'Install-AITools-Inno.ps1'),
+        @("$ROOT\INSTALL.md", 'INSTALL.md'),
+        @("$ROOT\data\emotion_patterns.json", 'data\emotion_patterns.json'),
+        @("$ROOT\data\emotion_aliases.json.example", 'data\emotion_aliases.json.example'),
+        @("$ROOT\data\emotion_sound_map.json.example", 'data\emotion_sound_map.json.example'),
+        @("$ROOT\data\README.md", 'data\README.md'),
+        @("$ROOT\backend\novatts\emotions.py", 'backend\novatts\emotions.py'),
+        @("$ROOT\backend\novatts\text_clean.py", 'backend\novatts\text_clean.py'),
+        @("$ROOT\backend\novatts\config.py", 'backend\novatts\config.py'),
+        @("$ROOT\backend\novatts\main.py", 'backend\novatts\main.py')
+    )
+    foreach ($pair in $livePairs) {
+        $cand = Join-Path $p $pair[1]
+        if (-not (Test-Path $cand) -or (Get-FileHash $cand).Hash -ne (Get-FileHash $pair[0]).Hash) {
+            throw "Payloadbestand is niet actueel t.o.v. de live tree: $($pair[1])"
+        }
+    }
 
-    Write-Ck "Payload OK: $($forbidden.Count) verboden dirs afwezig, binaries aanwezig en .env.example schoon"
+    Write-Ck "Payload OK: $($forbidden.Count) verboden dirs afwezig, binaries aanwezig, .env.example schoon en $($livePairs.Count) live-defaults hash-gelijk"
     Mark-Done 'VerifyPayload'
 }
 
@@ -418,6 +503,12 @@ function Stage-FinalVerify {
 # ===========================================================================
 # Uitvoering
 # ===========================================================================
+# Bij -FromStage na Scaffold (bijv. alleen CompileInno) draait Stage-Scaffold
+# niet; sync dan alsnog de live bestanden voordat de payload wordt ingepakt.
+if ('Scaffold' -notin $todo -and (Test-Path (Join-Path $CK 'payload'))) {
+    Sync-PayloadFromLive (Join-Path $CK 'payload')
+}
+
 $script:buildFailed = $false
 for ($i = 0; $i -lt $todo.Count; $i++) {
     $name = $todo[$i]
