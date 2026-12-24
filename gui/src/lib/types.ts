@@ -61,6 +61,7 @@ export interface SpeakersResponse {
 export interface GameLink {
   game: string;
   folder: string;
+  renpy: boolean;
   helper: string;
   helper_file: string;
   speakers: string;
@@ -119,6 +120,8 @@ export interface SettingsData {
   auto_forward_delay: number;
   auto_forward_hotkey: string;
   auto_forward_capture_hotkey: string;
+  /** Strip Ren'Py accessibility HUD lines (e.g. "Playtime: 27m") from clipboard captures. */
+  strip_renpy_accessibility: boolean;
 }
 
 export interface SettingsResponse {

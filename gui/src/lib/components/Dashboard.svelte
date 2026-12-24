@@ -298,7 +298,8 @@
     linkBusy = true; linkMsg = "";
     try {
       const r = await api.linkGameFolder(game, folder);
-      linkMsg = `Gekoppeld — mod: ${r.helper}${r.migrated ? " · speakers verhuisd" : ""}${r.helper === "foreign" ? " · LET OP: eigen bestand met mod-naam blijft staan" : ""}`;
+      const helperMsg = r.renpy ? `mod: ${r.helper}` : "geen RenPy-mod nodig";
+      linkMsg = `Gekoppeld — ${helperMsg}${r.migrated ? " · speakers verhuisd" : ""}${r.helper === "foreign" ? " · LET OP: eigen bestand met mod-naam blijft staan" : ""}`;
       folderPath = "";
     } catch (e) { linkMsg = `Koppelen mislukt: ${(e as Error).message}`; }
     linkBusy = false; await poll();
@@ -343,7 +344,7 @@
             <span class="mono small wrap" title={folders[status.game]}>🔗 {folders[status.game]}</span>
             <button class="ghost" onclick={unlinkFolder} disabled={linkBusy}>Unlink</button>
           {:else}
-            <input class="field" bind:value={folderPath} placeholder="Gamemap plakken… (map met game\ erin)" onkeydown={(e) => e.key === "Enter" && linkFolder()} />
+            <input class="field" bind:value={folderPath} placeholder="Gamemap plakken… (RenPy- of andere spelmap)" onkeydown={(e) => e.key === "Enter" && linkFolder()} />
             <button class="ghost" onclick={linkFolder} disabled={linkBusy || !folderPath.trim()}>{linkBusy ? "…" : "Link folder"}</button>
           {/if}
         </div>
@@ -611,12 +612,12 @@
      stretched flex item with a definite height. */
   .dashboard{ display:flex; flex-direction:column; gap:0.85rem; max-width:1100px; height:100%; min-height:0; box-sizing:border-box; }
   .page-head h2{ font-size:1.35rem; }
-  .health-dot{ align-self:center; background:#1e2027; border:1px solid #2a2d36; border-radius:999px; padding:0.3rem 0.7rem; font-size:0.78rem; font-weight:600; color:#8b8e9a; display:inline-flex; align-items:center; gap:0.4rem; }
-  .health-dot::before{ content:""; width:8px; height:8px; border-radius:50%; background:#e5484d; }
-  .health-dot.ok{ color:#e8e8ec; border-color:#2a3a2e; } .health-dot.ok::before{ background:#30a46c; }
-  .game-bar{ display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; align-items:center; background:#1e2027; border:1px solid #2a2d36; border-radius:12px; padding:0.75rem 1rem; }
+  .health-dot{ align-self:center; background:var(--card); border:1px solid var(--border); border-radius:999px; padding:0.3rem 0.7rem; font-size:0.78rem; font-weight:600; color:var(--muted-foreground); display:inline-flex; align-items:center; gap:0.4rem; }
+  .health-dot::before{ content:""; width:8px; height:8px; border-radius:50%; background:var(--danger); }
+  .health-dot.ok{ color:var(--foreground); border-color:var(--ok-border); } .health-dot.ok::before{ background:var(--ok); }
+  .game-bar{ display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; align-items:center; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:0.75rem 1rem; }
   .game-label{ display:flex; flex-direction:column; gap:0.15rem; min-width:160px; }
-  .eyebrow{ font-size:0.68rem; text-transform:uppercase; letter-spacing:0.07em; color:#8b8e9a; }
+  .eyebrow{ font-size:0.68rem; text-transform:uppercase; letter-spacing:0.07em; color:var(--muted-foreground); }
   .game-name{ font-size:0.95rem; }
   .game-controls{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; flex:1; justify-content:flex-end; }
   .game-controls select{ min-width:170px; flex:1 1 160px; max-width:220px; }
@@ -626,34 +627,34 @@
   .field.grow{ flex:1 1 240px; max-width:none; min-width:180px; }
   .field.sm{ flex:0 1 130px; max-width:130px; min-width:110px; }
   .field.xs{ flex:0 1 76px; max-width:76px; min-width:64px; }
-  .banner{ background:#2a2430; border:1px solid #3a2a2e; color:#ffb4b4; border-radius:10px; padding:0.6rem 0.8rem; font-size:0.85rem; }
+  .banner{ background:var(--surface-tint); border:1px solid var(--danger-border); color:var(--danger-fg); border-radius:10px; padding:0.6rem 0.8rem; font-size:0.85rem; }
   .dash-grid{ display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,0.9fr); gap:0.85rem; flex:1; min-height:0; }
   .dash-col{ display:flex; flex-direction:column; gap:0.85rem; min-width:0; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   .dashboard .section{ padding:0.85rem 1rem; gap:0.6rem; }
   .panel-head{ display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap; }
   .section h3{ font-size:0.98rem; }
-  .pill{ font-size:0.72rem; font-weight:650; padding:0.2rem 0.55rem; border-radius:999px; background:#2a1f24; border:1px solid #3a2a2e; color:#ffb4b4; }
-  .pill.ok{ background:#1f2a22; border-color:#2a3a2e; color:#8fe0ac; }
+  .pill{ font-size:0.72rem; font-weight:650; padding:0.2rem 0.55rem; border-radius:999px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger-fg); }
+  .pill.ok{ background:var(--ok-bg); border-color:var(--ok-border); color:var(--ok-fg); }
   .af-row{ display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; }
   .af-inline{ display:flex; align-items:center; gap:0.35rem; }
-  .k{ color:#8b8e9a; font-size:0.82rem; white-space:nowrap; }
-  .mono.small{ font-family:ui-monospace,monospace; font-size:0.76rem; color:#8b8e9a; }
+  .k{ color:var(--muted-foreground); font-size:0.82rem; white-space:nowrap; }
+  .mono.small{ font-family:ui-monospace,monospace; font-size:0.76rem; color:var(--muted-foreground); }
   .mono.small.wrap{ word-break:break-all; line-height:1.4; }
-  .err{ color:#e5484d; font-size:0.82rem; margin:0; word-break:break-all; background:#2a1f24; border:1px solid #3a2a2e; border-radius:8px; padding:0.5rem 0.65rem; }
-  .hint{ color:#8b8e9a; font-size:0.82rem; }
+  .err{ color:var(--danger); font-size:0.82rem; margin:0; word-break:break-all; background:var(--danger-bg); border:1px solid var(--danger-border); border-radius:8px; padding:0.5rem 0.65rem; }
+  .hint{ color:var(--muted-foreground); font-size:0.82rem; }
   .row{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; }
-  .bar{ height:8px; background:#14151a; border:1px solid #2a2d36; border-radius:999px; overflow:hidden; }
-  .bar .fill{ height:100%; background:#3b4b8f; transition:width 0.4s ease; }
+  .bar{ height:8px; background:var(--background); border:1px solid var(--border); border-radius:999px; overflow:hidden; }
+  .bar .fill{ height:100%; background:var(--accent); transition:width 0.4s ease; }
   .log-panel{ padding:0; overflow:hidden; flex:1; min-height:0; }
   .log-head{ display:flex; justify-content:space-between; align-items:center; padding:0.85rem 1rem 0.6rem; }
-  .toggle{ display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:#8b8e9a; cursor:pointer; }
-  .toggle input{ accent-color:#3b4b8f; }
-  .log-list{ list-style:none; margin:0; padding:0; background:#14151a; border-top:1px solid #2a2d36; flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; font-size:0.78rem; }
-  .log-list li{ display:flex; gap:0.6rem; padding:0.4rem 0.75rem; border-bottom:1px solid #1b1d24; align-items:baseline; }
+  .toggle{ display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--muted-foreground); cursor:pointer; }
+  .toggle input{ accent-color:var(--accent); }
+  .log-list{ list-style:none; margin:0; padding:0; background:var(--background); border-top:1px solid var(--border); flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; font-size:0.78rem; }
+  .log-list li{ display:flex; gap:0.6rem; padding:0.4rem 0.75rem; border-bottom:1px solid var(--surface-alt); align-items:baseline; }
   .log-list li:last-child{ border-bottom:none; }
-  .log-list code{ color:#6c8fc7; font-family:ui-monospace,monospace; font-size:0.74rem; white-space:nowrap; }
-  .log-list li.error code{ color:#e5484d; } .log-list li.warn code{ color:#e5c76b; } .log-list li.muted{ color:#6b6e79; }
-  .payload{ color:#b6b8c0; word-break:break-all; font-family:ui-monospace,monospace; font-size:0.74rem; }
+  .log-list code{ color:var(--accent-soft); font-family:ui-monospace,monospace; font-size:0.74rem; white-space:nowrap; }
+  .log-list li.error code{ color:var(--danger); } .log-list li.warn code{ color:var(--warn-fg); } .log-list li.muted{ color:var(--faint-foreground); }
+  .payload{ color:var(--soft-foreground); word-break:break-all; font-family:ui-monospace,monospace; font-size:0.74rem; }
   /* The app window is 1200px wide with a 230px sidebar, so the content column
      is ~920px. Keep two columns until the window itself gets narrow. Below
      that the grid stacks, so give the page its height back and cap the log

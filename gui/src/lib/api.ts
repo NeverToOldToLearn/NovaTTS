@@ -129,7 +129,7 @@ export const api = {
   createGame: (name: string) => req<{ game: string; games: string[] }>("/games", { method: "POST", body: JSON.stringify({ name }) }),
   setActiveGame: (name: string) => req<{ game: string; speakers: unknown; path: string }>("/games/active", { method: "POST", body: JSON.stringify({ name }) }),
   linkGameFolder: (name: string, folder: string) =>
-    req<{ status: string; game: string; folder: string; helper: string; helper_file: string; speakers: string; migrated: boolean }>(
+    req<{ status: string; game: string; folder: string; renpy: boolean; helper: string; helper_file: string; speakers: string; migrated: boolean }>(
       `/games/${encodeURIComponent(name)}/link`,
       { method: "POST", body: JSON.stringify({ folder }) },
     ),

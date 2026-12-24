@@ -348,6 +348,10 @@
         <span class="fk">Clipboard poll (s)</span>
         <input class="field sm" type="number" bind:value={form.poll_interval} min="0.05" max="2" step="0.05" />
       </label>
+      <label class="chk">
+        <input type="checkbox" bind:checked={form.strip_renpy_accessibility} />
+        Strip Ren'Py HUD lines from the clipboard (e.g. a "Playtime: 27m" clock glued to the dialogue)
+      </label>
     </div>
   </div>
 
@@ -486,16 +490,16 @@
 <style>
   .panel{ display:flex; flex-direction:column; gap:1rem; max-width:860px; }
   .pill{ align-self:center; font-family:ui-monospace,monospace; max-width:340px; overflow:hidden; text-overflow:ellipsis; }
-  .muted{ color:#8b8e9a; } .small{ font-size:0.8rem; }
-  .chk{ display:flex; align-items:center; gap:0.4rem; font-size:0.82rem; color:#8b8e9a; cursor:pointer; }
-  .chk input{ accent-color:#3b4b8f; }
+  .muted{ color:var(--muted-foreground); } .small{ font-size:0.8rem; }
+  .chk{ display:flex; align-items:center; gap:0.4rem; font-size:0.82rem; color:var(--muted-foreground); cursor:pointer; }
+  .chk input{ accent-color:var(--accent); }
   .form-grid{ display:flex; flex-direction:column; gap:0.65rem; }
-  .fk{ font-size:0.78rem; color:#8b8e9a; font-weight:550; text-transform:uppercase; letter-spacing:0.04em; }
+  .fk{ font-size:0.78rem; color:var(--muted-foreground); font-weight:550; text-transform:uppercase; letter-spacing:0.04em; }
   .fv{ display:flex; gap:0.5rem; align-items:center; }
   .fv .field{ flex:1; }
   .field{ width:100%; font-family:ui-monospace,monospace; }
   .field.sm{ max-width:100px; width:auto; flex:0 1 100px; }
-  .dot{ font-size:0.8rem; font-weight:700; color:#e5484d; min-width:1.2rem; text-align:center; }
-  .dot.ok{ color:#30a46c; }
+  .dot{ font-size:0.8rem; font-weight:700; color:var(--danger); min-width:1.2rem; text-align:center; }
+  .dot.ok{ color:var(--ok); }
   .actions{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; }
 </style>
