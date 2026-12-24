@@ -46,6 +46,16 @@ def test_window_saved_in_linked_game_folder(gm, tmp_path):
     assert gm.auto_forward_window() == "somewindow"
 
 
+def test_window_saved_in_non_renpy_linked_folder(gm, tmp_path):
+    root = tmp_path / "WR"  # Luna game, no game/ subdir
+    root.mkdir()
+    gm.set_link("WR", str(root))
+    gm.set_active("WR")
+    path = gm.set_auto_forward_window("WR Window")
+    assert path == (root / "novatts" / "autoforward.json").resolve()
+    assert gm.auto_forward_window() == "wr window"
+
+
 def test_linking_migrates_an_existing_window(gm, tmp_path):
     gm.set_active("Migrating")
     old = gm.set_auto_forward_window("Old Window")

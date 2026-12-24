@@ -378,8 +378,35 @@ def _is_noise(segment: str) -> bool:
     return lowered.count(".js") >= 2
 
 
+def _is_hud_fragment(segment: str) -> bool:
+    """True when a segment is a HUD / status counter, not a spoken line.
+
+    A hook payload can contain HUD junk in front of the real dialogue, e.g.
+    ``Playtime: 9m`` or ``Day 1``. Such fragments are short, carry a colon
+    before a digit or are digits-only, and must not steal the line from an
+    actual utterance that follows them in the same payload.
+    """
+    words = segment.split()
+    if len(words) > 3:
+        return False
+    if _UI_LINE.match(segment):
+        return True
+    # Short counter-like fragments: "Playtime: 9m", "Day 1", "0: 45", "HP 100/100"
+    if re.search(r":\s*\d", segment):
+        return True
+    if re.fullmatch(r"[\d\s:.,/%–—-]+", segment):
+        return True
+    return False
+
+
 def _pick_dialogue(raw: str, resolve_code: Any = None) -> str:
-    """Return the first usable dialogue segment of a hook payload."""
+    """Return the first usable dialogue segment of a hook payload.
+
+    A HUD / status counter that sits in front of the real dialogue inside a
+    single hook payload (e.g. ``Playtime: 9m``) must not steal the line from
+    the actual utterance. Such fragments are skipped unless every segment is
+    one, in which case the first segment is returned as before.
+    """
     segments = [
         " ".join(segment.split())
         for segment in re.split(r"[\r\n]+", _strip_markup(raw, resolve_code))
@@ -387,12 +414,14 @@ def _pick_dialogue(raw: str, resolve_code: Any = None) -> str:
     segments = [segment for segment in segments if segment and not _is_noise(segment)]
     if not segments:
         return ""
+    dialogue_segments = [s for s in segments if not _is_hud_fragment(s)]
+    pool = dialogue_segments or segments
     # Prefer something that reads like a sentence over a lone fragment left
     # behind by a duplicated word-wrapped rendering ("Man", " If", " I", ...).
-    for segment in segments:
+    for segment in pool:
         if len(segment.split()) >= 2 or re.search(r"[.!?…]$", segment):
             return segment
-    return segments[0]
+    return pool[0]
 
 
 def _starts_like_dialogue(rest: str) -> bool:
@@ -472,6 +501,12 @@ class LunaParser:
             line = " ".join(match.group("line").split())
             if name is not None and line:
                 return self._canonical(name), line
+
+        # "Name:" with nothing after it (speaker-only line).
+        if text.endswith(":"):
+            name = _clean_loose_name(text[:-1].strip())
+            if name is not None:
+                return self._canonical(name), ""
 
         parts = text.split(None, 1)
         if len(parts) != 2:

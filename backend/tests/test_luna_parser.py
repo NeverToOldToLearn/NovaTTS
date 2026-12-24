@@ -59,6 +59,23 @@ def test_noisy_multi_hook_payload_keeps_first_dialogue_segment():
     assert ".js" not in d.text
 
 
+def test_hud_fragment_before_dialogue_does_not_steal_the_line():
+    """A HUD counter ("Playtime: 9m") in front of the real dialogue inside one
+    payload must not be picked as the dialogue text, or the real utterance is
+    lost entirely (no output, no log event)."""
+    raw = "<WordWrap>Playtime: 9m\n<\\c[2]Rick>\\c[0]Hello there"
+    d = parser.parse(raw)
+    assert d.speaker == "Rick"
+    assert d.text == "Hello there"
+
+
+def test_hud_fragment_after_dialogue_is_ignored():
+    raw = "<WordWrap><\\c[2]Rick>\\c[0]Hello there\nPlaytime: 9m"
+    d = parser.parse(raw)
+    assert d.speaker == "Rick"
+    assert d.text == "Hello there"
+
+
 def test_esc_speaker_tag_is_understood():
     raw = "\x1bc[2]Aria\nThen we leave at dawn."
     d = parser.parse(raw)
@@ -214,7 +231,7 @@ def test_unusable_clipboard_hook_payload_is_reported(tmp_path, monkeypatch):
     assert reasons == ["garbage"]
 
 
-# -- cross-adapter dedup (Luna + clipboard in "both" mode) ------------------
+# -- dialogue dedup (prevents the same line from being spoken repeatedly) ---
 
 
 def _deduper(monkeypatch, mode: str = "both") -> NovaApp:
@@ -236,11 +253,20 @@ def test_same_line_from_other_adapter_is_deduped(monkeypatch):
     assert app._is_duplicate_dialogue(_line("clipboard")) is True
 
 
-def test_genuine_repeat_after_a_deduped_copy_still_plays(monkeypatch):
+def test_same_source_repeat_within_window_is_deduped(monkeypatch):
+    # Clipboard can emit the same line again after an unrelated capture in
+    # between (e.g. "selected"); the line must not be spoken twice.
+    app = _deduper(monkeypatch, mode="clipboard")
+    assert app._is_duplicate_dialogue(_line("clipboard")) is False
+    assert app._is_duplicate_dialogue(_line("clipboard")) is True
+
+
+def test_repeat_after_window_is_not_deduped(monkeypatch):
     app = _deduper(monkeypatch)
     assert app._is_duplicate_dialogue(_line("luna")) is False
-    assert app._is_duplicate_dialogue(_line("clipboard")) is True
-    # Same source as the accepted line: a game really did repeat itself.
+    # Move the remembered line outside the dedup window.
+    key, source, _at = app._last_dialogue  # type: ignore[misc]
+    app._last_dialogue = (key, source, -1000.0)
     assert app._is_duplicate_dialogue(_line("luna")) is False
 
 
@@ -250,7 +276,8 @@ def test_different_lines_are_never_deduped(monkeypatch):
     assert app._is_duplicate_dialogue(_line("clipboard", text="Something else.")) is False
 
 
-def test_dedup_is_off_outside_both_mode(monkeypatch):
-    app = _deduper(monkeypatch, mode="luna")
+def test_dedup_window_zero_disables(monkeypatch):
+    app = _deduper(monkeypatch)
+    monkeypatch.setattr("novatts.config.settings.hook_dedup_window", 0.0, raising=False)
     assert app._is_duplicate_dialogue(_line("luna")) is False
-    assert app._is_duplicate_dialogue(_line("clipboard")) is False
+    assert app._is_duplicate_dialogue(_line("luna")) is False

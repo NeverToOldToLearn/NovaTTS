@@ -9,8 +9,10 @@ Platform notes:
 Windows
   Two hotkeys are registered globally (Win32 RegisterHotKey): one toggles
   auto-forward, the other captures the focused window as the target. The
-  spacebar is posted to the game window's HWND via PostMessage, so it never
-  reaches other applications and never fires on clipboard copies.
+  spacebar is only sent while the game window itself is in the foreground
+  (keybd_event): games process posted key messages even when unfocused, so
+  forwarding to a background window used to inject stray Spaces while the
+  player worked in another application.
 
 Linux (X11)
   ``xdotool`` is used for both window search and keystroke injection. Works
@@ -342,18 +344,23 @@ class AutoForward:
             log.info("auto-forward: no game window found (target=%r)", self.target)
             return
         fg = _USER32.GetForegroundWindow()
+        # Only advance while the game window actually has focus. Games
+        # process posted key messages even when unfocused, so sending to a
+        # background window injected stray Spaces while the player worked
+        # in another application. Skip instead; the next spoken line will
+        # advance the game once it is in front again.
+        if fg != hwnd:
+            log.info(
+                "auto-forward: game window not focused (fg=%s hwnd=%s target=%r); space skipped",
+                fg, hwnd, self.target,
+            )
+            return
         log.info("auto-forward: advancing hwnd=%s fg=%s target=%r", hwnd, fg, self.target)
         try:
-            if fg == hwnd:
-                _USER32.keybd_event(VK_SPACE, 0x39, 0, 0)
-                time.sleep(0.05)
-                _USER32.keybd_event(VK_SPACE, 0x39, 0x0002, 0)
-                log.info("auto-forward: keybd_event space sent (foreground)")
-            else:
-                _USER32.PostMessageW(hwnd, WM_KEYDOWN, VK_SPACE, 0x00000001)
-                time.sleep(0.05)
-                _USER32.PostMessageW(hwnd, WM_KEYUP, VK_SPACE, 0xC0000001)
-                log.info("auto-forward: PostMessage space sent (background)")
+            _USER32.keybd_event(VK_SPACE, 0x39, 0, 0)
+            time.sleep(0.05)
+            _USER32.keybd_event(VK_SPACE, 0x39, 0x0002, 0)
+            log.info("auto-forward: keybd_event space sent (foreground)")
         except Exception:
             log.exception("auto-forward: failed to send space")
 

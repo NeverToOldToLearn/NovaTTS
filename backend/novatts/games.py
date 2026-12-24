@@ -75,36 +75,40 @@ class GameManager:
         folder = self.links().get(g)
         if not folder:
             return None
-        from .game_link import find_game_root
+        from .game_link import resolve_link_folder
 
-        return find_game_root(folder)
+        return resolve_link_folder(folder)
 
     def set_link(self, game: str, folder: str) -> dict[str, object]:
-        """Link a game to its folder: install helper, migrate speakers.
+        """Link a game to its folder: migrate speakers, install helper if RenPy.
 
-        Returns a status dict. Raises ValueError when the folder is not a
-        RenPy game root. A foreign ``novatts_helper.rpy`` is never
-        overwritten -- the link still lands, the helper reports "foreign".
+        Returns a status dict. Raises ValueError only when the folder does not
+        exist. Luna games (Unity, Godot, ...) have no ``game/`` subdir and are
+        linked as-is: they need the per-game speakers file, not an .rpy mod.
+        A foreign ``novatts_helper.rpy`` is never overwritten -- the link
+        still lands, the helper reports "foreign".
         """
         from .game_link import (
             HELPER_FILENAME,
             helper_path,
             install_helper,
+            is_renpy_root,
+            resolve_link_folder,
             speakers_path_for,
         )
 
         name = _sanitize(game)
         if not name:
             raise ValueError("Game name required")
-        from .game_link import find_game_root
 
-        root = find_game_root(folder)
+        root = resolve_link_folder(folder)
         if root is None:
-            raise ValueError(f"Not a RenPy game folder (no game/ subdir): {folder}")
+            raise ValueError(f"Not an existing folder: {folder}")
         self._links[name] = str(root)
         self._save_links()
 
-        helper = install_helper(root)
+        renpy = is_renpy_root(root)
+        helper = install_helper(root) if renpy else "not_renpy"
         if helper in ("foreign", "unwritable"):
             log.warning("Game link %s: helper %s (%s)", name, helper, helper_path(root))
 
@@ -135,8 +139,9 @@ class GameManager:
         return {
             "game": name,
             "folder": str(root),
+            "renpy": renpy,
             "helper": helper,
-            "helper_file": HELPER_FILENAME,
+            "helper_file": HELPER_FILENAME if renpy else "",
             "speakers": str(target),
             "migrated": migrated,
         }

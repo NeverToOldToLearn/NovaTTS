@@ -162,11 +162,14 @@ class LunaAdapter(InputAdapter):
         self.notify_filtered(reason, raw)
 
     def _note_line(self, dialogue: Dialogue) -> None:
+        # One timestamp for both snapshots: the GUI shows them as the same
+        # moment, and two time.time() calls always differ by a few microseconds.
+        at = time.time()
         with self._stats_lock:
             self.last_line = {
                 "speaker": dialogue.speaker,
                 "text": dialogue.text,
-                "at": time.time(),
+                "at": at,
             }
             self.last_error = ""
             if dialogue.speaker:
@@ -175,7 +178,7 @@ class LunaAdapter(InputAdapter):
                     record = {"count": 0, "last_seen": 0.0}
                     self._names[dialogue.speaker] = record
                 record["count"] = int(record["count"]) + 1
-                record["last_seen"] = time.time()
+                record["last_seen"] = at
 
     def _set_error(self, error: str) -> None:
         with self._stats_lock:

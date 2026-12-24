@@ -10,6 +10,8 @@ from novatts.game_link import (
     find_game_root,
     helper_status,
     install_helper,
+    is_renpy_root,
+    resolve_link_folder,
 )
 from novatts.games import GameManager
 
@@ -17,6 +19,8 @@ from novatts.games import GameManager
 def _game_root(tmp_path: Path, name: str = "SomeGame") -> Path:
     root = tmp_path / name
     (root / "game").mkdir(parents=True)
+    # A packaged RenPy game keeps compiled scripts in game/.
+    (root / "game" / "script.rpyc").write_bytes(b"")
     return root
 
 
@@ -39,6 +43,25 @@ def test_find_game_root_accepts_root_and_gamedir(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
     assert find_game_root(plain) is None
+
+
+def test_renpy_detection_needs_real_scripts(tmp_path):
+    root = _game_root(tmp_path)
+    assert is_renpy_root(root) is True
+    other = tmp_path / "UnityGame"
+    (other / "game").mkdir(parents=True)  # engines other than RenPy use this name too
+    assert is_renpy_root(other) is False
+
+
+def test_resolve_link_folder_accepts_any_engine(tmp_path):
+    root = _game_root(tmp_path)
+    assert resolve_link_folder(root) == root.resolve()
+    assert resolve_link_folder(root / "game") == root.resolve()
+
+    unity = tmp_path / "WR"
+    unity.mkdir()
+    assert resolve_link_folder(unity) == unity.resolve()
+    assert resolve_link_folder(tmp_path / "nope") is None
 
 
 def test_install_helper_fresh_and_idempotent(tmp_path):
@@ -84,6 +107,7 @@ def test_set_link_installs_and_migrates(tmp_path, monkeypatch):
     result = gm.set_link("My Game", str(root))
     assert result["game"] == "My_Game"
     assert result["folder"] == str(root.resolve())
+    assert result["renpy"] is True
     assert result["helper"] == "current"
     assert result["migrated"] is True
     assert not legacy.exists()
@@ -103,16 +127,46 @@ def test_set_link_keeps_existing_target_speakers(tmp_path, monkeypatch):
     assert gm.speakers_path("My Game") == target
 
 
-def test_set_link_rejects_non_game_folder(tmp_path, monkeypatch):
+def test_set_link_rejects_missing_folder(tmp_path, monkeypatch):
     import pytest
 
     gm = _manager(tmp_path, monkeypatch)
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    with pytest.raises(ValueError):
-        gm.set_link("My Game", str(plain))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Not an existing folder"):
         gm.set_link("My Game", str(tmp_path / "missing"))
+
+
+def test_set_link_accepts_luna_game_without_game_subdir(tmp_path, monkeypatch):
+    gm = _manager(tmp_path, monkeypatch)
+    gm.ensure_game("WR RE")
+    legacy = tmp_path / "data" / "games" / "WR_RE" / "speakers.json"
+    root = tmp_path / "WR RE v1.1.0 windows" / "WR"
+    root.mkdir(parents=True)
+
+    result = gm.set_link("WR RE", str(root))
+
+    assert result["renpy"] is False
+    assert result["helper"] == "not_renpy"
+    assert result["helper_file"] == ""
+    assert result["migrated"] is True
+    assert not legacy.exists()
+    assert result["speakers"] == str(root.resolve() / "novatts" / "speakers.json")
+    assert (root / "novatts" / "speakers.json").exists()
+    assert not (root / "game" / HELPER_FILENAME).exists()
+    assert gm.links() == {"WR_RE": str(root.resolve())}
+    assert gm.speakers_path("WR RE") == root.resolve() / "novatts" / "speakers.json"
+
+
+def test_set_link_skips_helper_for_non_renpy_game_subdir(tmp_path, monkeypatch):
+    gm = _manager(tmp_path, monkeypatch)
+    root = tmp_path / "UnityGame"
+    (root / "game").mkdir(parents=True)  # asset folder, not RenPy
+
+    result = gm.set_link("UnityGame", str(root))
+
+    assert result["folder"] == str(root.resolve())
+    assert result["renpy"] is False
+    assert result["helper"] == "not_renpy"
+    assert not (root / "game" / HELPER_FILENAME).exists()
 
 
 def test_unlink_falls_back_to_legacy(tmp_path, monkeypatch):

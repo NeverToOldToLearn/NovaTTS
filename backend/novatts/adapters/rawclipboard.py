@@ -49,12 +49,19 @@ class RawClipboardLogger:
             log.exception("Failed writing raw clipboard log %s", self.path)
 
     def clear(self) -> None:
-        """Delete the log file (called on clean shutdown, like the audio cache)."""
+        """Empty the log in place (GUI action and clean shutdown).
+
+        The file is truncated rather than deleted: the GUI's "Open log"
+        button must keep working right after a clear, and later captures
+        append to the same file. Deleting it made Open fail with 404 until
+        the next line arrived (or the app was restarted).
+        """
         if not self.enabled:
             return
         try:
-            if self.path.exists():
-                self.path.unlink()
-                log.info("Raw clipboard log cleared: %s", self.path)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("w", encoding="utf-8"):
+                pass
+            log.info("Raw clipboard log cleared: %s", self.path)
         except OSError:
             log.exception("Failed clearing raw clipboard log %s", self.path)

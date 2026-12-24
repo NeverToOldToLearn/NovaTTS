@@ -22,12 +22,19 @@ def test_disabled_writes_nothing(tmp_path):
     assert not path.exists()
 
 
-def test_clear_removes_file(tmp_path):
+def test_clear_empties_but_keeps_file(tmp_path):
     path = tmp_path / "clipboard_raw.log"
     logger = RawClipboardLogger(path, enabled=True)
     logger.log_entry("Rick: okay.", "OK")
     assert path.exists()
     logger.clear()
-    assert not path.exists()  # same policy as generated .wav cache
-    # clear on a missing file is a no-op
+    # GUI "Open log" must still work immediately after a clear.
+    assert path.exists()
+    assert path.read_text(encoding="utf-8") == ""
+    # Later captures append to the same file without restarting.
+    logger.log_entry("Rick: again.", "OK")
+    assert path.read_text(encoding="utf-8").endswith("  OK  Rick: again.\n")
+    # clear on a missing file creates an empty one.
+    path.unlink()
     logger.clear()
+    assert path.exists() and path.read_text(encoding="utf-8") == ""

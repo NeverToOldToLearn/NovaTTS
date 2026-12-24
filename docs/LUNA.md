@@ -35,6 +35,15 @@ Luna's own game list in one click. This uses Luna's own `--Exec <gameuid>` argum
 launches the game and hooks it. See [Starting a game through](#starting-a-game-through-luna-level-2)
 below for exactly what this does and does not do.
 
+### Speaker settings for non-RenPy games
+
+**Dashboard → Link folder** is not RenPy-only. Point it at the game's own folder
+(for example `D:\VNs\WR RE v1.1.0 windows\WR`) and NovaTTS keeps that game's
+`speakers.json` in `<game folder>\novatts\`, next to its auto-forward target.
+That is how Luna's captured speaker names stay registered after a restart.
+No `game\` subdir is needed: the RenPy clipboard helper is installed only when
+the folder really is a RenPy game. Link once per game; clipboard stays available.
+
 ---
 
 ## Where the data goes
@@ -170,6 +179,7 @@ attach path never breaks.
 | `Start with Luna` disabled | No `luna_exe`, Luna already runs, or that game is already running |
 | Luna's game list is empty | No `savegamedata_*.json` beside `luna_exe`; add the game once in Luna's game manager, or point the setting at the Luna you actually use |
 | `Show Luna` does not raise the window | Windows refused the focus change — click Luna on the taskbar |
+| `Koppelen mislukt: Not an existing folder` | The path is a typo or was moved; link an existing game folder (any engine) |
 
 Linux notes: the port probe and `/proc` process scan work the same; LunaTranslator itself
 is a Windows program, so on Linux this path is mostly relevant under Wine/Proton setups

@@ -157,6 +157,68 @@ def test_probe_tool_reports_version(tmp_path):
     assert message
 
 
+# --- env overrides & self-heal ----------------------------------------------
+
+
+def test_resolve_whisper_exe_env_override(monkeypatch, tmp_path):
+    """NOVATTS_WHISPER_EXE pointing at a real file always wins over discovery."""
+    fake = tmp_path / "whisper-cli.exe"
+    fake.write_bytes(b"MZ")
+    monkeypatch.setenv("NOVATTS_WHISPER_EXE", str(fake))
+    assert cutter.resolve_whisper_exe() == str(fake)
+
+
+def test_env_override_ignores_missing_file(monkeypatch):
+    """A typo'd override falls back to normal discovery instead of crashing."""
+    monkeypatch.setenv("NOVATTS_WHISPER_EXE", r"C:\nope\whisper-cli.exe")
+    monkeypatch.setattr(cutter, "WHISPER_EXE_CANDIDATES", [r"C:\missing\whisper-cli.exe"])
+    monkeypatch.setattr(cutter.shutil, "which", lambda _name: None)
+    assert cutter.resolve_whisper_exe() == r"C:\missing\whisper-cli.exe"
+
+
+def test_env_model_accepts_bare_name(monkeypatch, tmp_path):
+    """NOVATTS_WHISPER_MODEL=large-v3-turbo maps into the AI-Tools models dir."""
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "ggml-large-v3-turbo.bin").write_bytes(b"MZ")
+    monkeypatch.setattr(cutter, "_AI_WHISPER", str(tmp_path))
+    monkeypatch.setenv("NOVATTS_WHISPER_MODEL", "large-v3-turbo")
+    assert cutter.resolve_whisper_model() == str(models / "ggml-large-v3-turbo.bin")
+
+
+def test_config_selfheals_dead_tool_paths(tmp_path, monkeypatch):
+    """Saved paths that no longer exist are re-resolved at load, not trusted."""
+    fake_exe = tmp_path / "whisper-cli.exe"
+    fake_exe.write_bytes(b"MZ")
+    path = tmp_path / "perfect_cut.json"
+    path.write_text(
+        json.dumps({
+            "whisper_exe": r"C:\gone\whisper-cli.exe",
+            "whisper_model": r"C:\gone\model.bin",
+            "ffmpeg": r"C:\gone\ffmpeg.exe",
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cutter.settings, "perfect_cut_config", path)
+    monkeypatch.setenv("NOVATTS_WHISPER_EXE", str(fake_exe))
+    cfg = CutterConfig.load()
+    assert cfg.whisper_exe == str(fake_exe)  # dead saved path -> env override wins
+    assert cfg.whisper_model != r"C:\gone\model.bin"  # re-resolved
+    assert cfg.ffmpeg != r"C:\gone\ffmpeg.exe"
+
+
+def test_config_keeps_live_saved_paths(tmp_path, monkeypatch):
+    """A saved path that still exists must survive the load untouched."""
+    fake = tmp_path / "whisper-cli.exe"
+    fake.write_bytes(b"MZ")
+    path = tmp_path / "perfect_cut.json"
+    path.write_text(json.dumps({"whisper_exe": str(fake), "ffmpeg": str(fake)}), encoding="utf-8")
+    monkeypatch.setattr(cutter.settings, "perfect_cut_config", path)
+    cfg = CutterConfig.load()
+    assert cfg.whisper_exe == str(fake)
+    assert cfg.ffmpeg == str(fake)
+
+
 # --- config -----------------------------------------------------------------
 
 

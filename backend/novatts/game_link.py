@@ -4,12 +4,15 @@ One conscious moment per game: the user points NovaTTS at a game folder.
 That single link then covers two things:
 
 - The helper mod (``game/novatts_helper.rpy``, URM-style distribution: one
-  file dropped into the game's ``game`` directory) enables clipboard
+  file dropped into a Ren'Py game's ``game`` directory) enables clipboard
   voicing automatically and hides Ren'Py's native
   "Clipboard voicing enabled" banner every interaction. The banner text is
   Ren'Py's own, not the game's, and the user already chose NovaTTS for TTS.
+  Non-Ren'Py games (Luna hooks Unity, Godot, RPG Maker, ...) get no .rpy file;
+  they only need the data folder below.
 - The game's ``speakers.json`` moves into ``<game-root>/novatts/`` so it is
-  deleted *with* the game instead of orphaning in our data dir.
+  deleted *with* the game instead of orphaning in our data dir. This is the
+  part that matters for Luna games too: speaker settings survive a restart.
 
 Only files carrying our marker are ever overwritten; a foreign file with
 the same name is left alone and reported.
@@ -49,6 +52,8 @@ def find_game_root(folder: str | Path) -> Path | None:
     """Resolve a user-picked folder to a RenPy game root, or None.
 
     Accepts the root (containing ``game/``) or the ``game/`` dir itself.
+    Kept for RenPy-only callers; use :func:`resolve_link_folder` when the
+    folder may belong to any engine.
     """
     p = Path(folder).expanduser()
     if not p.is_dir():
@@ -58,6 +63,41 @@ def find_game_root(folder: str | Path) -> Path | None:
     if p.name.lower() == "game" and p.parent.is_dir():
         return p.parent.resolve()
     return None
+
+
+def is_renpy_root(folder: str | Path) -> bool:
+    """Whether a folder really is a RenPy game root.
+
+    A plain ``game/`` subdir is not enough: Unity and other engines use that
+    name too. Packaged RenPy games always keep ``.rpy``/``.rpyc`` scripts or
+    a cache in it; source builds have librenpy under ``lib/``.
+    """
+    p = Path(folder)
+    game_dir = p / "game"
+    if not game_dir.is_dir():
+        return False
+    if any(game_dir.glob("*.rpy")) or any(game_dir.glob("*.rpyc")):
+        return True
+    if (game_dir / "cache").is_dir():
+        return True
+    return any((p / "lib").glob("*/librenpy*"))
+
+
+def resolve_link_folder(folder: str | Path) -> Path | None:
+    """Resolve a picked folder for *any* game engine, or None if missing.
+
+    RenPy's ``game/`` dir still maps to its parent root. Every other existing
+    folder is used as-is, so a Unity/Godot/Luna game can keep its speakers
+    beside the game instead of being rejected for lacking ``game/``.
+    """
+    p = Path(folder).expanduser()
+    if not p.is_dir():
+        return None
+    if is_renpy_root(p):
+        return p.resolve()
+    if p.name.lower() == "game" and is_renpy_root(p.parent):
+        return p.parent.resolve()
+    return p.resolve()
 
 
 def helper_path(root: str | Path) -> Path:

@@ -243,6 +243,13 @@ class Settings(BaseSettings):
     # regex/filter tuning can copy the exact source texts.
     log_raw_clipboard: bool = True
     clipboard_raw_log: Path = DATA_DIR / "logs" / "clipboard_raw.log"
+    # Ren'Py's clipboard accessibility mode copies every visible text
+    # displayable, so game HUD readouts (e.g. the "Playtime: 27m" clock in
+    # Murders & Mistresses' say screen) land on the clipboard next to the
+    # dialogue and can steal the line as a phantom speaker. When on (the
+    # default), such HUD clock lines are stripped before parsing; turning
+    # this off restores the raw behaviour for games where it matters.
+    strip_renpy_accessibility: bool = True
 
     # --- Auto-forward (RenPy) ---
     # When a clipboard line finishes playing, send Space to the game window

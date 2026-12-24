@@ -136,6 +136,10 @@ Therefore NovaTTS must support **multi-engine text extraction**. LunaHook curren
     (no stable external attach interface exists upstream).
 - The architecture follows the external-process model recommended by both
   this document and HIllya51's design: nothing links against Luna.
+- Folder linking works for **any** game engine: a non-RenPy game folder is linked
+  as-is so its `speakers.json` (and auto-forward target) live in
+  `<game folder>\novatts\`. The RenPy clipboard helper is installed only when the
+  folder really contains a RenPy game; no `game/` subdir is required for a link.
 
 When extending, **build on top of the existing code**. Do not rewrite the
 clipboard path or the Luna connection layer.

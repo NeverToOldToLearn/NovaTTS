@@ -93,15 +93,57 @@ def _first_existing(candidates: list[str], name: str) -> str:
     return found if found else candidates[-1]
 
 
+# Explicit user overrides (environment). Same spirit as the NOVATTS_QWEN_*
+# knobs in .env.example: a value that points at a real file always wins over
+# discovery, so a hand-built whisper.cpp (D:\whisper.cpp & friends) can be
+# pinned without touching the config file.
+WHISPER_EXE_ENV = "NOVATTS_WHISPER_EXE"
+WHISPER_MODEL_ENV = "NOVATTS_WHISPER_MODEL"
+
+
+def _env_path(name: str) -> str:
+    """Env var value that is an existing file, else empty."""
+    value = os.environ.get(name, "").strip()
+    return value if value and Path(value).is_file() else ""
+
+
+def _env_model(name: str) -> str:
+    """Env var as a path, or as a bare model name (the installer's
+    NOVATTS_WHISPER_MODEL convention, e.g. ``large-v3-turbo``) mapped into
+    the well-known models dirs. Empty when neither resolves to an existing
+    file — discovery then takes over."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return ""
+    if Path(value).is_file():
+        return value
+    if os.path.sep not in value and ":" not in value:
+        bases = []
+        if _AI_WHISPER:
+            bases.append(Path(_AI_WHISPER) / "models")
+        bases.append(Path(r"C:\whisper.cpp") / "models")
+        for base in bases:
+            candidate = base / f"ggml-{value}.bin"
+            if candidate.is_file():
+                return str(candidate)
+    return ""
+
+
 def resolve_ffmpeg() -> str:
     return _first_existing(FFMPEG_CANDIDATES, "ffmpeg")
 
 
 def resolve_whisper_exe() -> str:
+    override = _env_path(WHISPER_EXE_ENV)
+    if override:
+        return override
     return _first_existing(WHISPER_EXE_CANDIDATES, "whisper-cli")
 
 
 def resolve_whisper_model() -> str:
+    override = _env_model(WHISPER_MODEL_ENV)
+    if override:
+        return override
     return _first_existing(WHISPER_MODEL_CANDIDATES, "ggml-large-v3-turbo.bin")
 
 
@@ -158,11 +200,13 @@ class CutterConfig:
         extras = {k: v for k, v in raw.items() if k not in known}
         cfg = cls(**kwargs)
         cfg.extras = extras
-        if not cfg.ffmpeg:
+        # Self-heal: a saved path that no longer exists (or an env override)
+        # is re-resolved at load instead of being trusted.
+        if not cfg.ffmpeg or not Path(cfg.ffmpeg).is_file():
             cfg.ffmpeg = resolve_ffmpeg()
-        if not cfg.whisper_exe:
+        if not cfg.whisper_exe or not Path(cfg.whisper_exe).is_file():
             cfg.whisper_exe = resolve_whisper_exe()
-        if not cfg.whisper_model:
+        if not cfg.whisper_model or not Path(cfg.whisper_model).is_file():
             cfg.whisper_model = resolve_whisper_model()
         return cfg
 

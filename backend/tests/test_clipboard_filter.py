@@ -48,3 +48,87 @@ def test_hud_only_line_does_not_invent_a_day_speaker(tmp_path, monkeypatch):
     filtered = adapter._apply_blacklist("DAY 1: Gallery")
     assert filtered == "Gallery"
     assert adapter.parser.parse(filtered).speaker is None
+
+
+def test_name_blank_line_text_is_resolved_before_blacklist(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path, monkeypatch)
+    raw = "Gia\n\nNow this is something I would put into my room."
+    normalized = adapter._normalize_two_line(raw)
+    assert normalized == "Gia: Now this is something I would put into my room."
+    dialogue = adapter.parser.parse(adapter._apply_blacklist(normalized))
+    assert dialogue.speaker == "Gia"
+    assert dialogue.text == "Now this is something I would put into my room."
+
+
+def test_text_blank_line_name_is_resolved_too(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path, monkeypatch)
+    raw = "Why only mine? Your collection is there too.\n\nAaron"
+    assert adapter._normalize_two_line(raw) == "Aaron: Why only mine? Your collection is there too."
+
+
+def test_two_line_normalizer_keeps_plain_narration(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path, monkeypatch)
+    raw = "A long narration paragraph.\n\nAnd a second one with no speaker."
+    assert adapter._normalize_two_line(raw) == raw
+    # Short dialogue fragments must not be mistaken for the *name*: "No."
+    # and "What?!" are still dialogue spoken by the name on the first line.
+    assert adapter._normalize_two_line("Gia\n\nNo.") == "Gia: No."
+    assert adapter._normalize_two_line("Gia\n\nWhat?!") == "Gia: What?!"
+
+
+# ----------------------------------------------------------------------
+# Ren'Py play-time HUD clock (the "Playtime: 27m" say-screen readout)
+# ----------------------------------------------------------------------
+
+
+def _pipeline(adapter: ClipboardAdapter, raw: str) -> str:
+    """Apply the ``_tick`` text-shaping order: clock strip -> reshape -> blacklist."""
+    current = adapter._strip_playtime_clock(raw)
+    current = adapter._normalize_two_line(current)
+    return adapter._apply_blacklist(current)
+
+
+def test_playtime_clock_before_dialogue_is_stripped(tmp_path, monkeypatch):
+    """Ren'Py clipboard accessibility copies the say screen's play-time clock
+    next to the dialogue (``Playtime: 27m\\nRick: Sorry.``). Without the strip
+    "Playtime" passes the speaker heuristics and swallows the real line --
+    the "2nd line never gets read" bug."""
+    adapter = _adapter(tmp_path, monkeypatch)
+    dialogue = adapter.parser.parse(_pipeline(adapter, "Playtime: 27m\nRick: Sorry."), source="renpy")
+    assert dialogue.speaker == "Rick"
+    assert dialogue.text == "Sorry."
+
+
+def test_playtime_clock_after_dialogue_is_stripped(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path, monkeypatch)
+    dialogue = adapter.parser.parse(_pipeline(adapter, "Rick: Sorry.\nPlaytime: 27m"), source="renpy")
+    assert dialogue.speaker == "Rick"
+    assert dialogue.text == "Sorry."
+
+
+def test_playtime_clock_value_variants(tmp_path, monkeypatch):
+    # A game's ``format_play_time`` readout: "<1m" (no closing bracket!),
+    # "27m" and "1h 05m" -- glued or on their own line.
+    adapter = _adapter(tmp_path, monkeypatch)
+    assert adapter._strip_playtime_clock("Playtime: <1m\nRick: Hi") == "Rick: Hi"
+    assert adapter._strip_playtime_clock("Playtime: 1h 05m\nHeidi: Oh yes!") == "Heidi: Oh yes!"
+    assert adapter._strip_playtime_clock("Playtime: 27m Rick: Hi") == "Rick: Hi"
+
+
+def test_clock_only_capture_is_dropped(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path, monkeypatch)
+    assert _pipeline(adapter, "Playtime: 27m").strip() == ""
+
+
+def test_plain_lines_are_untouched(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path, monkeypatch)
+    raw = "Rick: Hello there"
+    assert adapter._strip_playtime_clock(raw) == raw
+
+
+def test_strip_can_be_disabled(tmp_path, monkeypatch):
+    """``strip_renpy_accessibility=False`` restores the raw behaviour."""
+    monkeypatch.setattr("novatts.config.settings.strip_renpy_accessibility", False, raising=False)
+    adapter = _adapter(tmp_path, monkeypatch)
+    raw = "Playtime: 27m\nRick: Sorry."
+    assert adapter._strip_playtime_clock(raw) == raw

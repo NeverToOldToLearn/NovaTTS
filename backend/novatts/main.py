@@ -118,6 +118,7 @@ class SettingsBody(BaseModel):
     auto_forward_delay: float | None = None
     auto_forward_hotkey: str | None = None
     auto_forward_capture_hotkey: str | None = None
+    strip_renpy_accessibility: bool | None = None
 
 
 class StartLunaGameBody(BaseModel):
@@ -312,29 +313,27 @@ class NovaApp:
             self.luna.stop()
 
     def _is_duplicate_dialogue(self, dialogue: Dialogue) -> bool:
-        """True when the other adapter just delivered this exact line.
+        """True when this exact line was just accepted recently.
 
-        Both routes stay enabled in "both" mode, so one hook line can arrive
-        twice (Luna's websocket and the clipboard). Only a match from a
-        *different* source inside ``hook_dedup_window`` counts, so a game
-        that genuinely repeats a line still lets the repeat through.
+        Some games / hook routes emit the same line more than once. Suppress an
+        identical line (same speaker + text, after whitespace normalization)
+        that arrives within ``hook_dedup_window`` seconds, regardless of which
+        adapter delivered it. Set the window to 0 to disable.
         """
-        if self._hook_mode() != "both":
-            return False
         key = ((dialogue.speaker or ""), " ".join(dialogue.text.split()).casefold())
         now = time.monotonic()
         window = max(0.0, settings.hook_dedup_window)
+        if window <= 0:
+            return False
         with self._dedup_lock:
             previous = self._last_dialogue
             duplicate = (
                 previous is not None
                 and previous[0] == key
-                and previous[1] != dialogue.source
                 and (now - previous[2]) <= window
             )
             # Only a fresh line becomes the reference: recording the copy we
-            # just dropped would make a real repeat of the same text from the
-            # other adapter look like a duplicate again.
+            # just dropped would make a real repeat look like a duplicate again.
             if not duplicate:
                 self._last_dialogue = (key, dialogue.source, now)
         return duplicate
@@ -880,49 +879,201 @@ class NovaApp:
         """Report a capture the adapter dropped before parsing."""
         self._emit(Event("filtered", {"reason": reason, "text": raw[:120]}))
 
+    def _register_seen_speaker(self, speaker: str | None) -> bool:
+        if not speaker:
+            return False
+        try:
+            if speaker in self.registry.names():
+                return False
+            self.registry.register(speaker)
+            # New characters are most likely female (male samples carry an M-
+            # prefix); pre-assign an unused female default so the line plays
+            # with a fitting, unique voice immediately.
+            try:
+                from .tts.voice_manager import default_voice_for_new_speaker
+
+                taken = {spk.voice for spk in self.registry.all() if spk.voice}
+                suggestion = default_voice_for_new_speaker(self.voices.voice_options(), taken)
+            except Exception:
+                suggestion = ""
+            if suggestion:
+                self.registry.update(speaker, voice=suggestion)
+            self.registry.save()
+            self._emit(Event("speaker_discovered", {"speaker": speaker, "voice": suggestion or "(default)"}))
+            return True
+        except Exception:
+            return False
+
+    def _is_blacklisted_speaker(self, name: str | None) -> bool:
+        """True when the speaker name itself is blocked by the blacklist.
+
+        Users block junk names (mod labels, HUD fragments) so the real speaker
+        inside the line can be detected. A name counts as blocked when the
+        blacklist strips it to nothing.
+        """
+        if not name:
+            return False
+        try:
+            return not self.blacklist.filter_text(name, preserve_prefix=False).strip()
+        except Exception:
+            return False
+
+    def _reparse_dialogue(self, text: str, source: str, instruct: str) -> Dialogue | None:
+        parser = self.luna.parser if source == "luna" else (self.clipboard.parser if self.clipboard else None)
+        if parser is None:
+            return None
+        try:
+            result = parser.parse(text, source=source, instruct=instruct)
+        except Exception:
+            return None
+        # The RenPy parser is strict (max 2 name words). When it can't find a
+        # speaker but the text still looks like "Name: ...", fall back to the
+        # more permissive Luna parser so mod-prefixed lines can be unwrapped.
+        if result.speaker is None and source != "luna" and self.luna and self.luna.parser:
+            try:
+                alt = self.luna.parser.parse(text, source=source, instruct=instruct)
+                if alt.speaker:
+                    return alt
+            except Exception:
+                pass
+        return result
+
+    def _unwrap_blacklisted_speaker(self, dialogue: Dialogue) -> Dialogue:
+        """Drop blacklisted speaker prefixes so the real speaker can surface.
+
+        Some games/mods prefix a line with a label that looks like a speaker
+        ("SanchoMod: Bonus scene mode: Zenda: Hi"). The parser picks the first
+        name; if that name is blacklisted, re-parse the remainder until we
+        reach a speaker that is not blocked (or run out of names). When the
+        remainder parses into another unknown speaker but still contains a
+        deeper registered speaker, keep unwrapping so the real character wins.
+        """
+        current = dialogue
+        saw_blacklisted = False
+        for _ in range(4):
+            blacklisted = self._is_blacklisted_speaker(current.speaker)
+            if blacklisted:
+                saw_blacklisted = True
+            elif not saw_blacklisted:
+                # No blacklisted prefix seen. Still prefer a registered speaker
+                # hidden behind an unknown/mod label chain (e.g. clipboard
+                # blacklist removed the first label, leaving "Bonus scene mode:
+                # Zenda: Hi" -> unknown speaker + nested real speaker).
+                if current.speaker and not self._is_registered_speaker(current.speaker):
+                    candidate = self._reparse_dialogue(current.text, current.source, current.instruct)
+                    if candidate and candidate.speaker:
+                        # Registered nested speaker wins.
+                        if self._is_registered_speaker(candidate.speaker):
+                            current = candidate
+                            saw_blacklisted = True  # allow further unwrap
+                            continue
+                        # Speaker-only/name chain ("Bonus scene mode: Zenda:")
+                        # where the inner value is itself a bare speaker name.
+                        if self._looks_nested_speaker(current.text) and not candidate.text.strip():
+                            current = candidate
+                            saw_blacklisted = True
+                            continue
+                return current
+            else:
+                # We already stripped a blacklisted prefix. Prefer a registered
+                # speaker; if this one is unknown but the text unwraps further,
+                # keep looking for a registered name.
+                if current.speaker and self._is_registered_speaker(current.speaker):
+                    return current
+                candidate = self._reparse_dialogue(current.text, current.source, current.instruct)
+                if candidate is None or not candidate.speaker:
+                    # Maybe the remainder is just "Name:" with no text.
+                    tail = self._speaker_only(current.text, current.source, current.instruct)
+                    return tail or current
+                # Keep drilling: after a confirmed blacklisted prefix, nested
+                # unknown labels are more likely junk than real speakers.
+                if not self._is_registered_speaker(current.speaker) or self._is_registered_speaker(candidate.speaker):
+                    current = candidate
+                    continue
+                return current
+
+            # Current speaker is blacklisted: re-parse the remainder.
+            candidate = self._reparse_dialogue(current.text, current.source, current.instruct)
+            if candidate is None or not candidate.speaker:
+                # No further speaker tag found; keep the text, drop the bad name.
+                if candidate and candidate.text.strip():
+                    tail = self._speaker_only(candidate.text, current.source, current.instruct)
+                    return tail or candidate
+                tail = self._speaker_only(current.text, current.source, current.instruct)
+                if tail:
+                    return tail
+                text = candidate.text if (candidate and candidate.text.strip()) else current.text
+                return Dialogue(speaker=None, text=text, source=current.source, instruct=current.instruct)
+            current = candidate
+
+        # Still unresolved after several unwraps.
+        if self._is_blacklisted_speaker(current.speaker):
+            return Dialogue(speaker=None, text=current.text, source=current.source, instruct=current.instruct)
+        return current
+
+    def _looks_nested_speaker(self, text: str) -> bool:
+        """True when text is a simple nested speaker/name chain ("Zenda:")."""
+        raw = (text or "").strip()
+        if not raw.endswith(":"):
+            return False
+        # Only treat as a nested speaker chain when it looks like one label.
+        name = raw[:-1].strip()
+        return bool(name) and len(name) <= 40 and ":" not in name
+
+    def _speaker_only(self, text: str, source: str, instruct: str) -> Dialogue | None:
+        """Parse a bare 'Name:' remainder (no dialogue after the colon)."""
+        raw = (text or "").strip()
+        if not raw.endswith(":") or len(raw) < 2:
+            return None
+        name = raw[:-1].strip()
+        if not name:
+            return None
+        # Reuse the normal parser by giving it a dummy line, then drop the text.
+        probe = self._reparse_dialogue(f"{name}: _", source, instruct)
+        if probe is None or not probe.speaker:
+            # Accept a plain registered/clean name as last resort.
+            if self._is_registered_speaker(name):
+                return Dialogue(speaker=name, text="", source=source, instruct=instruct)
+            return None
+        return Dialogue(speaker=probe.speaker, text="", source=source, instruct=instruct)
+
+    def _is_registered_speaker(self, name: str | None) -> bool:
+        if not name:
+            return False
+        try:
+            return name.casefold() in {n.casefold() for n in self.registry.names()}
+        except Exception:
+            return False
+
     def on_dialogue(self, dialogue: Dialogue) -> None:
         raw = dialogue.text
         if self._check_exception_filter(raw):
             return
+        # Drop a speaker name the user blacklisted (e.g. a mod/UI label) so the
+        # real speaker inside the remainder can be detected.
+        dialogue = self._unwrap_blacklisted_speaker(dialogue)
         # Second pass for non-clipboard sources (the clipboard adapter has
         # already filtered the raw line pre-parse). The speaker is resolved
         # by now, so the "Name: " prefix stays protected.
-        filtered = self.blacklist.filter_text(raw)
+        filtered = self.blacklist.filter_text(dialogue.text)
         if not filtered.strip():
             self._emit(Event("filtered", {"reason": "blacklist", "speaker": dialogue.speaker, "text": raw[:80]}))
             return
-        if filtered != raw:
+        if filtered != dialogue.text:
             dialogue = Dialogue(speaker=dialogue.speaker, text=filtered, source=dialogue.source, instruct=dialogue.instruct)
+            # Filtering may expose a new blacklisted-speaker prefix.
+            dialogue = self._unwrap_blacklisted_speaker(dialogue)
         if not dialogue.is_voiceable:
+            # Speaker-only line (e.g. "Zenda:") — register the speaker but don't speak.
+            if dialogue.speaker:
+                self._register_seen_speaker(dialogue.speaker)
+                self._emit(Event("dialogue", {"speaker": dialogue.speaker, "text": "", "new": False}))
             return
         if self._is_duplicate_dialogue(dialogue):
             log.debug("Ignoring duplicate %s line from %s", dialogue.source, dialogue.text[:60])
             self._emit(Event("deduped", {"source": dialogue.source, "text": dialogue.text[:80]}))
             return
-        seen_new = False
-        if dialogue.speaker:
-            try:
-                if dialogue.speaker not in self.registry.names():
-                    self.registry.register(dialogue.speaker)
-                    # New characters are most likely female (male samples
-                    # carry an M- prefix); pre-assign an unused female
-                    # default so the line plays with a fitting, unique
-                    # voice immediately. Stays overridable in the GUI;
-                    # empty when the engine is offline (no voices known).
-                    try:
-                        from .tts.voice_manager import default_voice_for_new_speaker
-
-                        taken = {spk.voice for spk in self.registry.all() if spk.voice}
-                        suggestion = default_voice_for_new_speaker(self.voices.voice_options(), taken)
-                    except Exception:
-                        suggestion = ""
-                    if suggestion:
-                        self.registry.update(dialogue.speaker, voice=suggestion)
-                    self.registry.save()
-                    seen_new = True
-                    self._emit(Event("speaker_discovered", {"speaker": dialogue.speaker, "voice": suggestion or "(default)"}))
-            except Exception:
-                pass
+        seen_new = self._register_seen_speaker(dialogue.speaker)
         voice = self.registry.lookup_voice(dialogue.speaker) if dialogue.speaker else ""
         if dialogue.speaker and not voice:
             self._emit(Event("unassigned_speaker", {"speaker": dialogue.speaker, "text": dialogue.text[:80]}))
@@ -1114,8 +1265,9 @@ class FolderBody(BaseModel):
 
 @app.post("/games/{name}/link")
 async def link_game(name: str, body: FolderBody) -> dict[str, Any]:
-    """Link a game to its folder: install the helper mod there and move its
-    speakers.json along, so both vanish with the game on uninstall."""
+    """Link a game to its folder: keep speakers.json (and the auto-forward
+    target) with the game. The clipboard helper is installed only for RenPy
+    games; Luna/Unity/Godot games just get their own data folder."""
     rt = get_runtime()
     try:
         result = rt.games.set_link(name, body.folder)
@@ -1798,6 +1950,7 @@ _SETTINGS_ENV_MAP: dict[str, str] = {
     "auto_forward_delay": "NOVATTS_AUTO_FORWARD_DELAY",
     "auto_forward_hotkey": "NOVATTS_AUTO_FORWARD_HOTKEY",
     "auto_forward_capture_hotkey": "NOVATTS_AUTO_FORWARD_CAPTURE_HOTKEY",
+    "strip_renpy_accessibility": "NOVATTS_STRIP_RENPY_ACCESSIBILITY",
 }
 
 
@@ -1814,6 +1967,7 @@ _SETTINGS_FIELD_TYPES: dict[str, Callable[[str], Any]] = {
     "voice_design_enabled": _as_bool,
     "qwen_autostart": _as_bool,
     "qwen_auto_import_samples": _as_bool,
+    "strip_renpy_accessibility": _as_bool,
 }
 
 
@@ -1847,6 +2001,7 @@ def _settings_snapshot() -> dict[str, Any]:
         "auto_forward_delay": settings.auto_forward_delay,
         "auto_forward_hotkey": settings.auto_forward_hotkey,
         "auto_forward_capture_hotkey": settings.auto_forward_capture_hotkey,
+        "strip_renpy_accessibility": settings.strip_renpy_accessibility,
     }
 
 
