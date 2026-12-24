@@ -72,7 +72,7 @@ Name: "{app}\logs"
 [Icons]
 Name: "{group}\NovaTTS"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\installer\novatts.ico"
 Name: "{group}\NovaTTS (console)"; Filename: "{app}\Start-NovaTTS.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\installer\novatts.ico"
-Name: "{group}\AI-tools installeren / repareren"; Filename: "{app}\Run-Install-AITools.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\installer\novatts.ico"
+Name: "{group}\AI-tools installeren of repareren"; Filename: "{app}\Run-Install-AITools.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\installer\novatts.ico"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\NovaTTS"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon; IconFilename: "{app}\installer\novatts.ico"
 

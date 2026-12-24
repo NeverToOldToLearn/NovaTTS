@@ -200,6 +200,10 @@ function Test-QwenReady {
     return $true
 }
 
+function Test-WhisperReady {
+    return (Test-Path -LiteralPath (Join-Path $Script:WhisperHome 'build\bin\Release\whisper-cli.exe'))
+}
+
 function Install-VulkanSdk {
     Write-Step "Vulkan SDK"
     $sdk = Get-VulkanSdkPath
@@ -378,6 +382,34 @@ function Invoke-HfDownload {
     }
 }
 
+function Get-CMakeGenerator {
+    # The Inno Setup child process often has no compiler on PATH, and CMake's
+    # default generator then falls back to NMake (which is also missing) ->
+    # "CMAKE_C_COMPILER not set". Find a real toolchain explicitly instead:
+    # Visual Studio (via vswhere), then Ninja, else let CMake decide.
+    # CMake 4.x rejects the generic "Visual Studio" name ("Could not create
+    # named generator Visual Studio"), so pin a versioned generator that this
+    # CMake actually lists, matched to the installed VS major version.
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vsVersion = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion 2>$null | Select-Object -First 1
+        if ($vsVersion -match '^\s*(\d+)\.') {
+            $vsMajor = [int]$Matches[1]
+            $candidates = @()
+            try { $help = & cmake --help 2>$null } catch { $help = @() }
+            foreach ($line in @($help)) {
+                if ("$line" -match 'Visual Studio (\d+) (\d{4})') {
+                    $candidates += [pscustomobject]@{ Major = [int]$Matches[1]; Name = $Matches[0] }
+                }
+            }
+            $best = $candidates | Where-Object { $_.Major -le $vsMajor } | Sort-Object Major -Descending | Select-Object -First 1
+            if ($best) { return $best.Name }
+        }
+    }
+    if (Get-Command ninja -ErrorAction SilentlyContinue) { return 'Ninja' }
+    return ''
+}
+
 function Build-Whisper {
     Write-Step "whisper.cpp (Vulkan)"
     Ensure-AIHome
@@ -389,19 +421,53 @@ function Build-Whisper {
         Write-Log "whisper.cpp exists: $Script:WhisperHome" -Level Warn
     }
     $buildDir = Join-Path $Script:WhisperHome 'build'
+    # A stale cache from a failed configure poisons every later attempt (the
+    # generator is baked into CMakeCache.txt). Start from clean unless a
+    # completed whisper-cli.exe is already in place.
+    if ((Test-Path -LiteralPath $buildDir) -and -not (Test-Path -LiteralPath (Join-Path $buildDir 'bin' 'Release' 'whisper-cli.exe'))) {
+        Write-Log "Removing stale whisper.cpp build dir: $buildDir" -Level Warn
+        Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $generator = Get-CMakeGenerator
+    $genArgs = @()
+    if ($generator) { $genArgs = @('-G', $generator) }
+    Write-Log "cmake generator: $(if ($generator) { $generator } else { 'CMake default' })" -Level Info
+    # Soft-fail: a whisper build problem must not abort the whole AI-Tools
+    # phase (qwentts.cpp and the models still need to land).
+    $built = $true
     Write-Status -Phase "whisper.cpp" -Detail "cmake configure"
-    $ec = Invoke-Native -FilePath cmake -Arguments @('-S', $Script:WhisperHome, '-B', $buildDir, '-DGGML_VULKAN=ON', '-DGGML_AVX512=OFF')
-    if ($ec -ne 0) { throw "cmake configure whisper.cpp failed (exit $ec)" }
-    Write-Status -Phase "whisper.cpp" -Detail "cmake build"
-    $ec = Invoke-Native -FilePath cmake -Arguments @('--build', $buildDir, '--config', 'Release', '--target', 'whisper-cli')
-    if ($ec -ne 0) { throw "cmake build whisper-cli failed (exit $ec)" }
-    Write-Log "whisper-cli built" -Level Success
+    $ec = Invoke-Native -FilePath cmake -Arguments (@('-S', $Script:WhisperHome, '-B', $buildDir) + $genArgs + @('-DGGML_VULKAN=ON', '-DGGML_AVX512=OFF'))
+    if ($ec -ne 0) {
+        Write-Log "cmake configure whisper.cpp failed (exit $ec). No C/C++ toolchain found in this context - install VS Build Tools (with the C++ workload) or Ninja and re-run. Whisper stays unavailable; continuing with the rest." -Level Error
+        $built = $false
+    }
+    if ($built) {
+        Write-Status -Phase "whisper.cpp" -Detail "cmake build"
+        $ec = Invoke-Native -FilePath cmake -Arguments @('--build', $buildDir, '--config', 'Release', '--target', 'whisper-cli')
+        if ($ec -ne 0) {
+            Write-Log "cmake build whisper-cli failed (exit $ec). Whisper stays unavailable; continuing with the rest." -Level Error
+            $built = $false
+        }
+    }
+    if ($built) { Write-Log "whisper-cli built" -Level Success }
     # Official whisper.cpp helper: models\download-ggml-model.cmd <model>
     # e.g. tiny | base | small | medium | large-v3 | large-v3-turbo
     $modelsDir = Join-Path $Script:WhisperHome 'models'
+    # NOVATTS_WHISPER_MODEL is either a bare model name (helper convention)
+    # or a full path to an existing .bin (the backend's env knob) - accept both.
     $whisperModel = 'tiny'
-    if ($env:NOVATTS_WHISPER_MODEL) { $whisperModel = $env:NOVATTS_WHISPER_MODEL }
-    $modelBin = Join-Path $modelsDir ("ggml-" + $whisperModel + ".bin")
+    $modelBin = $null
+    if ($env:NOVATTS_WHISPER_MODEL) {
+        $envModel = $env:NOVATTS_WHISPER_MODEL.Trim()
+        if (Test-Path -LiteralPath $envModel -ErrorAction SilentlyContinue) {
+            $modelBin = $envModel
+        } elseif ($envModel -match '[\\/]') {
+            Write-Log "NOVATTS_WHISPER_MODEL looks like a path but does not exist ($envModel); using default model name" -Level Warn
+        } else {
+            $whisperModel = $envModel
+        }
+    }
+    if (-not $modelBin) { $modelBin = Join-Path $modelsDir ("ggml-" + $whisperModel + ".bin") }
     # large-v3-turbo file name is still ggml-large-v3-turbo.bin
     if (-not (Test-Path -LiteralPath $modelBin)) {
         Write-Status -Phase "whisper.cpp" -Detail ("download ggml-" + $whisperModel)
@@ -584,9 +650,12 @@ try {
         Write-Log "Not admin - using user-local AIHome if set. Elevated recommended for Vulkan SDK." -Level Warn
     }
 
-    if (-not $Skip -and (Test-QwenReady)) {
+    # Auto-skip only when BOTH builds are in place: a machine with a
+    # missing/broken whisper-cli.exe (e.g. after a failed cmake configure)
+    # must still get a repair run instead of a silent "skip".
+    if (-not $Skip -and (Test-QwenReady) -and (Test-WhisperReady)) {
         $Skip = $true
-        Write-Log "Existing Qwen build/models found - skip compile." -Level Info
+        Write-Log "Existing Qwen + whisper builds/models found - skip compile." -Level Info
     }
 
     Write-Step "Install-AITools started"
