@@ -93,9 +93,79 @@ def test_install_helper_upgrades_outdated(tmp_path):
 
 def test_snippet_enables_clipboard_and_hides_banner():
     src = game_link.helper_source()
+    assert f"v{game_link.HELPER_VERSION} " in src
     assert '_preferences.self_voicing = "clipboard"' in src
     assert 'renpy.hide_screen("_self_voicing")' in src
+    assert "config.history_callbacks.append" in src
+    assert "config.tts_function = _novatts_tts_function" in src
     assert "\r" not in src
+
+
+def _run_helper_body(src: str, ns: dict) -> None:
+    import textwrap
+
+    lines = src.splitlines()
+    header = next(i for i, line in enumerate(lines) if line.startswith("init "))
+    body = textwrap.dedent("\n".join(lines[header + 1 :]))
+    compile(body, "<novatts_helper>", "exec")
+    exec(body, ns)  # noqa: S102 - fixture renders our own managed snippet
+
+
+def test_helper_writes_dialogue_only_and_ignores_focus():
+    import re
+    from types import SimpleNamespace
+
+    clipboard = []
+    config = SimpleNamespace(
+        history_length=None,
+        history_current_dialogue=False,
+        history_callbacks=[],
+        interact_callbacks=[],
+        tts_function=None,
+    )
+    prefs = SimpleNamespace(self_voicing=False)
+    renpy = SimpleNamespace(
+        game=SimpleNamespace(preferences=prefs),  # Ren'Py binds store._preferences to this object
+        substitutions=SimpleNamespace(substitute=lambda s: (s.replace("[name]", "Rick"), 0)),
+        text=SimpleNamespace(extras=SimpleNamespace(filter_alt_text=lambda s: re.sub(r"\{[^}]*\}", "", s))),
+        display=SimpleNamespace(
+            tts=SimpleNamespace(default_tts_function=lambda s: clipboard.append(s.strip())),
+        ),
+        hide_screen=lambda name: None,
+    )
+    ns = {"renpy": renpy, "config": config, "_preferences": prefs}
+
+    _run_helper_body(game_link.helper_source(), ns)
+
+    assert prefs.self_voicing == "clipboard"
+    assert config.history_length == 50
+    assert config.history_current_dialogue is True
+    assert len(config.history_callbacks) == 1
+
+    on_history = config.history_callbacks[0]
+    on_history(SimpleNamespace(kind="current", who="Rick", what="Sorry."))
+    assert clipboard == ["Rick: Sorry."]
+
+    # The "adv" entry for the same line arrives after the interaction; dedup it.
+    on_history(SimpleNamespace(kind="adv", who="Rick", what="Sorry."))
+    assert clipboard == ["Rick: Sorry."]
+
+    on_history(SimpleNamespace(kind="current", who=None, what="{i}Hello [name]{/i}"))
+    assert clipboard == ["Rick: Sorry.", "Hello Rick"]
+
+    # Ren'Py's focus-driven route ("Save", "Exit", ...) must not clobber dialogue.
+    config.tts_function("Save")
+    config.tts_function("Exit")
+    assert len(clipboard) == 2
+
+    # Hover/focus text is never part of a dialogue history entry, and turning
+    # self-voicing off stops clipboard writes altogether.
+    renpy.game.preferences.self_voicing = False
+    on_history(SimpleNamespace(kind="current", who="Rick", what="Another line."))
+    assert len(clipboard) == 2
+    # Outside clipboard mode Ren'Py's native tts_function takes over again.
+    config.tts_function("Save")
+    assert clipboard[-1] == "Save"
 
 
 def test_set_link_installs_and_migrates(tmp_path, monkeypatch):

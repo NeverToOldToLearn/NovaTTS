@@ -5,11 +5,12 @@ That single link then covers two things:
 
 - The helper mod (``game/novatts_helper.rpy``, URM-style distribution: one
   file dropped into a Ren'Py game's ``game`` directory) enables clipboard
-  voicing automatically and hides Ren'Py's native
-  "Clipboard voicing enabled" banner every interaction. The banner text is
-  Ren'Py's own, not the game's, and the user already chose NovaTTS for TTS.
-  Non-Ren'Py games (Luna hooks Unity, Godot, RPG Maker, ...) get no .rpy file;
-  they only need the data folder below.
+  voicing, writes *only* spoken dialogue to the clipboard (so mouse/keyboard
+  focus on buttons and HUD text can never overwrite a line), and hides
+  Ren'Py's native "Clipboard voicing enabled" banner every interaction. The
+  banner text is Ren'Py's own, not the game's, and the user already chose
+  NovaTTS for TTS. Non-Ren'Py games (Luna hooks Unity, Godot, RPG Maker, ...)
+  get no .rpy file; they only need the data folder below.
 - The game's ``speakers.json`` moves into ``<game-root>/novatts/`` so it is
   deleted *with* the game instead of orphaning in our data dir. This is the
   part that matters for Luna games too: speaker settings survive a restart.
@@ -25,7 +26,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-HELPER_VERSION = 1
+HELPER_VERSION = 2
 HELPER_FILENAME = "novatts_helper.rpy"
 HELPER_MARKER = "# NovaTTS helper"
 HELPER_SPEAKERS_SUBDIR = "novatts"
@@ -33,12 +34,61 @@ HELPER_SPEAKERS_FILE = "speakers.json"
 
 HELPER_TEMPLATE = """\
 # NovaTTS helper v{version} -- managed by NovaTTS, safe to overwrite on reinstall.
-# - Enables clipboard voicing automatically (same as Shift+C / the
-#   "clipboard voicing" preference).
+# - Enables Ren'Py clipboard self-voicing (the same mode as Shift+C).
+# - Copies ONLY spoken dialogue ("Name: line", or plain narration) to the
+#   clipboard, from Ren'Py's dialogue history callback. Mouse/keyboard focus
+#   and HUD text on the say screen can never overwrite the dialogue line.
+# - Silences Ren'Py's focus-driven clipboard writes while in clipboard mode,
+#   so hovering "Save" / "Exit" no longer clobbers the current line.
 # - Hides Ren'Py's native "Clipboard voicing enabled" banner every
 #   interaction, so it never covers game UI.
-init python:
+init 1600 python:
+    import re
+
+    _novatts_last_line = ""
+
+    def _novatts_clean(text):
+        try:
+            text = renpy.substitutions.substitute(text)[0]
+        except Exception:
+            pass
+        text = re.sub(r"\\{{alt=[^}}]*\\}}", "", text)
+        try:
+            text = renpy.text.extras.filter_alt_text(text)
+        except Exception:
+            text = re.sub(r"\\{{[^}}]*\\}}", "", text)
+        return " ".join(text.split()).strip()
+
+    def _novatts_on_history(entry):
+        global _novatts_last_line
+        if renpy.game.preferences.self_voicing != "clipboard":
+            return
+        if getattr(entry, "kind", "adv") not in ("adv", "current"):
+            return
+        text = _novatts_clean(getattr(entry, "what", "") or "")
+        if not text:
+            return
+        who = getattr(entry, "who", None)
+        line = "{{}}: {{}}".format(who, text) if who else text
+        if line == _novatts_last_line:
+            return
+        _novatts_last_line = line
+        # Same clipboard writer Ren'Py uses in clipboard self-voicing mode.
+        renpy.display.tts.default_tts_function(line)
+
+    def _novatts_tts_function(text):
+        # Ren'Py's focus/displayable route would otherwise copy whichever
+        # button is focused ("Save", "Exit", ...) over the dialogue line.
+        if renpy.game.preferences.self_voicing == "clipboard":
+            return
+        renpy.display.tts.default_tts_function(text)
+
     _preferences.self_voicing = "clipboard"
+    config.tts_function = _novatts_tts_function
+    if config.history_length is None or config.history_length < 1:
+        config.history_length = 50
+    config.history_current_dialogue = True
+    config.history_callbacks.append(_novatts_on_history)
     config.interact_callbacks.append(lambda: renpy.hide_screen("_self_voicing"))
 """
 
