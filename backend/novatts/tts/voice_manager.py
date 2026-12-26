@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -83,6 +84,16 @@ class VoiceManager:
         # while /speak and voice previews arrive on request threads.
         self._ephemeral: set[Path] = set()
         self._ephemeral_lock = threading.Lock()
+        # Round-robin fallback for characters whose mapped voice/sample is no
+        # longer registered on the engine: hand out the next *available* voice
+        # in rotation — and keep that replacement for the same speaker while
+        # the original stays gone, so one character does not change voice
+        # between lines.
+        self._voice_cache: list[str] = []
+        self._voice_cache_at = 0.0
+        self._rr_lock = threading.Lock()
+        self._rr_index = 0
+        self._rr_fallbacks: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -91,10 +102,70 @@ class VoiceManager:
     def resolve_voice(self, speaker: str | None, override: str | None = None) -> str:
         """Determine the voice id for a speaker, preferring an explicit
         request-level override. Unknown speakers resolve to the
-        registry fallback voice — never a new slot."""
+        registry fallback voice — never a new slot.
+
+        When the mapped voice is no longer registered on the engine (its
+        sample was removed or the engine lost it), hand out a round-robin
+        replacement from the voices that ARE available, instead of letting
+        the engine silently fall back to one shared model voice for every
+        character. An empty mapping (model default) is never replaced."""
         if override:
             return override
-        return self.registry.lookup_voice(speaker)
+        voice = self.registry.lookup_voice(speaker)
+        if voice:
+            available = self._available_voices()
+            # An empty list means the engine is offline or did not answer —
+            # keep the mapping as-is and let the backend's own retry decide.
+            if available and voice not in available:
+                replacement = self.next_fallback_voice(speaker or "")
+                if replacement and replacement != voice:
+                    log.warning(
+                        "Voice '%s' for speaker %r is unavailable — using round-robin replacement '%s'",
+                        voice,
+                        speaker or "(default)",
+                        replacement,
+                    )
+                    return replacement
+        return voice
+
+    def _available_voices(self) -> list[str]:
+        """Voices currently registered on the engine, briefly cached.
+
+        An empty engine answer never wipes the cache: a backend that is
+        briefly offline must not make every mapped voice look unavailable.
+        Sorted so the round-robin order is stable across restarts of the
+        rotation.
+        """
+        now = time.monotonic()
+        if self._voice_cache and now - self._voice_cache_at < 30.0:
+            return self._voice_cache
+        try:
+            voices = self.backend.list_voices()
+        except Exception:
+            voices = []
+        if voices:
+            self._voice_cache = sorted(set(voices))
+            self._voice_cache_at = now
+        return self._voice_cache
+
+    def next_fallback_voice(self, key: str = "") -> str:
+        """Round-robin over the voices that ARE available.
+
+        Each key (normally the speaker name) keeps its assigned replacement
+        while it asks again, so a character whose sample disappeared keeps
+        one voice. ``""`` when the engine lists no voices at all."""
+        slot = key or "\u0000default"
+        voices = self._available_voices()
+        if not voices:
+            return ""
+        with self._rr_lock:
+            held = self._rr_fallbacks.get(slot)
+            if held and held in voices:
+                return held
+            voice = voices[self._rr_index % len(voices)]
+            self._rr_index = (self._rr_index + 1) % len(voices)
+            self._rr_fallbacks[slot] = voice
+            return voice
 
     def synthesize(
         self,

@@ -65,6 +65,60 @@ def test_registered_speaker_voice_lookup(tmp_path):
     assert backend.calls[0]["voice"] == "gpu1"
 
 
+def test_unavailable_voice_gets_round_robin_replacement(tmp_path):
+    """A character whose sample/voice is gone from the engine must not stay
+    mapped to it: it gets a voice that IS available."""
+    backend, registry, mgr = make_ctx(tmp_path)
+    registry.register("Rick")
+    registry.update("Rick", voice="gone-voice")
+    mgr.synthesize(Dialogue(speaker="Rick", text="Hello", source="api"))
+    voice = backend.calls[0]["voice"]
+    assert voice != "gone-voice"
+    assert voice in {"default", "gpu1", "gpu2"}
+
+
+def test_replacement_stable_for_same_speaker(tmp_path):
+    """The round-robin replacement is held per speaker: one character keeps
+    one voice across lines instead of changing it every time."""
+    backend, registry, mgr = make_ctx(tmp_path)
+    registry.register("Rick")
+    registry.update("Rick", voice="gone-voice")
+    mgr.synthesize(Dialogue(speaker="Rick", text="One", source="api"))
+    mgr.synthesize(Dialogue(speaker="Rick", text="Two", source="api"))
+    assert backend.calls[0]["voice"] == backend.calls[1]["voice"]
+
+
+def test_replacement_rotates_between_speakers(tmp_path):
+    """Two characters missing their samples get different available voices
+    (the rotation advances), so they do not collapse into one voice."""
+    backend, registry, mgr = make_ctx(tmp_path)
+    registry.register("Rick")
+    registry.register("Anna")
+    registry.update("Rick", voice="gone-rick")
+    registry.update("Anna", voice="gone-anna")
+    mgr.synthesize(Dialogue(speaker="Rick", text="One", source="api"))
+    mgr.synthesize(Dialogue(speaker="Anna", text="Two", source="api"))
+    assert backend.calls[0]["voice"] != backend.calls[1]["voice"]
+
+
+def test_engine_offline_keeps_mapping(tmp_path):
+    """An engine that lists no voices must not trigger replacements — the
+    mapping stays as configured and the backend's own retry decides."""
+    class OfflineBackend(FakeBackend):
+        def list_voices(self):
+            return []
+
+    backend = OfflineBackend()
+    registry = SpeakerRegistry(tmp_path / "speakers.json")
+    mgr = VoiceManager(
+        backend, registry, cache_dir=tmp_path / "cache", cache_enabled=False
+    )
+    registry.register("Rick")
+    registry.update("Rick", voice="gpu1")
+    mgr.synthesize(Dialogue(speaker="Rick", text="Hello", source="api"))
+    assert backend.calls[0]["voice"] == "gpu1"
+
+
 def test_voice_override_wins(tmp_path):
     backend, registry, mgr = make_ctx(tmp_path)
     registry.register("Rick")

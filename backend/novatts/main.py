@@ -68,6 +68,12 @@ class SpeakerAliasBody(BaseModel):
     alias: str = Field(..., min_length=1)
 
 
+class SpeakerFixBody(BaseModel):
+    """Optional target for the manual missing-voice fix; empty = all."""
+
+    speaker: str = ""
+
+
 class GameBody(BaseModel):
     name: str = Field(..., min_length=1)
 
@@ -737,7 +743,7 @@ class NovaApp:
                     log.error("Streaming failed: %s", exc)
                     self._emit(Event("error", {"source": "clipboard", "error": str(exc)}))
                     continue
-            voice = self.registry.lookup_voice(dialogue.speaker) if dialogue.speaker else ""
+            voice = self.voices.resolve_voice(dialogue.speaker) if dialogue.speaker else ""
             try:
                 paths = self._synth_emotion_aware(dialogue)
                 if not paths:
@@ -805,7 +811,7 @@ class NovaApp:
             prebuffer_sec=settings.stream_prebuffer_sec,
             gain=settings.stream_gain,
         )
-        voice = self.registry.lookup_voice(dialogue.speaker) if dialogue.speaker else ""
+        voice = self.voices.resolve_voice(dialogue.speaker) if dialogue.speaker else ""
         fed_any = False
         stopped = False
         try:
@@ -1074,7 +1080,7 @@ class NovaApp:
             self._emit(Event("deduped", {"source": dialogue.source, "text": dialogue.text[:80]}))
             return
         seen_new = self._register_seen_speaker(dialogue.speaker)
-        voice = self.registry.lookup_voice(dialogue.speaker) if dialogue.speaker else ""
+        voice = self.voices.resolve_voice(dialogue.speaker) if dialogue.speaker else ""
         if dialogue.speaker and not voice:
             self._emit(Event("unassigned_speaker", {"speaker": dialogue.speaker, "text": dialogue.text[:80]}))
         self._emit(Event("dialogue", {"speaker": dialogue.speaker, "text": dialogue.text[:120], "new": seen_new}))
@@ -1123,6 +1129,47 @@ class NovaApp:
         self.auto_forward.target = self.effective_auto_forward_target()
         self._emit(Event("game_switched", {"game": safe, "speakers": len(self.registry.names())}))
         return {"game": safe, "speakers": self.registry.to_dict(), "path": str(new_path)}
+
+    def fix_missing_voices(self, speaker: str = "") -> dict[str, Any]:
+        """Manually reassign characters whose mapped voice is no longer on
+        the engine (sample removed/deleted/never imported).
+
+        Uses the same round-robin as the synthesis-time fallback, but
+        *persists* the new mapping — so the Characters panel stops showing
+        "missing" and the next line uses the fix without waiting for an
+        automatic kick-in. With ``speaker`` set, only that character is
+        reassigned. The engine must list voices; with an empty list there
+        is nothing to rotate through.
+        """
+        voices = self.voices.voice_options()
+        voice_set = set(voices)
+        if not voices:
+            raise HTTPException(
+                status_code=503,
+                detail="The engine lists no voices — start Qwen and try again.",
+            )
+        targets = [
+            spk for spk in self.registry.all()
+            if spk.voice and spk.voice not in voice_set
+        ]
+        if speaker.strip():
+            targets = [spk for spk in targets if spk.name == speaker.strip()]
+            if not targets:
+                if speaker.strip() not in self.registry.names():
+                    raise HTTPException(status_code=404, detail=f"Unknown speaker: {speaker!r}")
+                raise HTTPException(status_code=400, detail=f"{speaker} has no missing voice to fix.")
+        fixed: list[dict[str, str]] = []
+        for spk in targets:
+            old = spk.voice
+            replacement = self.voices.next_fallback_voice(spk.name)
+            if replacement and replacement != old:
+                # update() mutates the same Speaker object `spk` points at,
+                # so the old voice must be captured before the update.
+                self.registry.update(spk.name, voice=replacement)
+                fixed.append({"speaker": spk.name, "from": old, "to": replacement})
+        if fixed:
+            self.registry.save()
+        return {"fixed": fixed, "engine_voices": len(voices)}
 
     def status(self) -> dict[str, Any]:
         qm = self.qwen_mgr.status()
@@ -1462,6 +1509,16 @@ async def create_speaker(body: SpeakerCreateBody) -> dict[str, Any]:
     if rt.luna:
         rt.luna.set_known_speakers(rt.registry.names())
     return speaker.to_dict()
+
+
+@app.post("/speakers/fix-missing")
+async def fix_missing_voices(body: SpeakerFixBody) -> dict[str, Any]:
+    """Manual round-robin reassign of characters with missing voices.
+
+    Empty ``speaker`` fixes every stale mapping at once; a name fixes just
+    that character. The new mapping is saved to the registry immediately.
+    """
+    return get_runtime().fix_missing_voices(body.speaker)
 
 
 @app.post("/speakers/{name:path}/rename")
