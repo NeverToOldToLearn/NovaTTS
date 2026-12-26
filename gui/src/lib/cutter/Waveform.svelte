@@ -36,6 +36,17 @@
   const PAD_L = 8;
   const PAD_R = 8;
 
+  /** Read a theme token (CSS custom property) as a canvas colour,
+   *  optionally with alpha for translucent fills. */
+  function v(name: string, alpha?: number): string {
+    const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    if (!alpha || !raw) return raw || "#888888";
+    const m = raw.match(/^#([0-9a-fA-F]{6})$/);
+    if (!m) return raw;
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  }
+
   const width = () => Math.max(320, host?.clientWidth ?? 640);
   const height = () => RULER_H + WAVE_H + GAP + LOUD_H;
 
@@ -103,13 +114,20 @@
     canvas.height = Math.round(h * dpr);
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
-    const g = canvas.getContext("2d");
+    // Canvas cannot use var() directly, so read the active theme's tokens
+  // (styles.css defines them per data-theme) at draw time.
+  const v = (name: string, alpha?: number): string => {
+    const c = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return alpha === undefined ? c : `color-mix(in srgb, ${c} ${Math.round(alpha * 100)}%, transparent)`;
+  };
+
+  const g = canvas.getContext("2d");
     if (!g) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
 
     if (!analysis) {
-      g.fillStyle = "#6b6e79";
+      g.fillStyle = v("--faint-foreground");
       g.font = "0.85rem ui-sans-serif, system-ui, sans-serif";
       g.textAlign = "center";
       g.fillText("Open a WAV to see the waveform", w / 2, h / 2);
@@ -122,7 +140,7 @@
     const plotW = w - PAD_L - PAD_R;
 
     // Panels
-    g.fillStyle = "#14151a";
+    g.fillStyle = v("--background");
     g.fillRect(PAD_L, waveTop, plotW, WAVE_H);
     g.fillRect(PAD_L, loudTop, plotW, LOUD_H);
 
@@ -142,7 +160,7 @@
     loudTop: number,
   ) {
     if (!showSilences || !analysis) return;
-    g.fillStyle = "rgba(48, 164, 108, 0.13)";
+    g.fillStyle = v("--ok", 0.13);
     for (const s of analysis.detection.silences) {
       if (s.end < t0 || s.start > t1) continue;
       const a = timeToX(Math.max(s.start, t0));
@@ -161,14 +179,14 @@
     const last = Math.min(n, Math.ceil((t1 / analysis.duration) * n));
     if (last <= first) return;
 
-    g.strokeStyle = "#2a2d36";
+    g.strokeStyle = v("--border");
     g.beginPath();
     g.moveTo(PAD_L, mid);
     g.lineTo(PAD_L + plotW, mid);
     g.stroke();
 
     const barW = Math.max(1, plotW / (last - first));
-    g.fillStyle = "#3b4b8f";
+    g.fillStyle = v("--accent");
     g.beginPath();
     for (let i = first; i < last; i++) {
       const t = ((i + 0.5) / n) * analysis.duration;
@@ -194,10 +212,10 @@
     for (let i = first; i < last; i++) g.lineTo(timeToX(i * hop), yFor(db[i]!));
     g.lineTo(timeToX((last - 1) * hop), yFor(DB_FLOOR));
     g.closePath();
-    g.fillStyle = "rgba(59, 75, 143, 0.35)";
+    g.fillStyle = v("--accent", 0.35);
     g.fill();
 
-    g.strokeStyle = "#7dd3fc";
+    g.strokeStyle = v("--info-fg");
     g.lineWidth = 1;
     g.beginPath();
     for (let i = first; i < last; i++) {
@@ -209,8 +227,8 @@
 
     // Silence threshold + adaptive speech threshold.
     for (const [value, color, label] of [
-      [SILENCE_DB, "#e5484d", `silence ${SILENCE_DB} dB`],
-      [analysis.detection.threshold, "#e5c76b", `speech ${analysis.detection.threshold.toFixed(1)} dB`],
+      [SILENCE_DB, v("--danger"), `silence ${SILENCE_DB} dB`],
+      [analysis.detection.threshold, v("--warn-fg"), `speech ${analysis.detection.threshold.toFixed(1)} dB`],
     ] as [number, string, string][]) {
       const y = yFor(value);
       g.save();
@@ -233,7 +251,7 @@
 
   function drawDimOutside(g: CanvasRenderingContext2D, waveTop: number, loudTop: number, plotW: number) {
     if (!analysis) return;
-    g.fillStyle = "rgba(20, 21, 26, 0.62)";
+    g.fillStyle = v("--background", 0.62);
     const a = timeToX(start);
     const b = timeToX(end);
     if (a > PAD_L) g.fillRect(PAD_L, waveTop, a - PAD_L, WAVE_H);
@@ -241,7 +259,7 @@
     if (b < PAD_L + plotW) g.fillRect(b, waveTop, PAD_L + plotW - b, WAVE_H);
     if (b < PAD_L + plotW) g.fillRect(b, loudTop, PAD_L + plotW - b, LOUD_H);
 
-    g.strokeStyle = "#6c8fc7";
+    g.strokeStyle = v("--accent-soft");
     g.lineWidth = 1.5;
     for (const [x, t] of [
       [a, start],
@@ -261,7 +279,7 @@
     // Playhead, plus a time badge while it is on screen.
     if (playhead < view.t0 || playhead > view.t1) return;
     const x = timeToX(playhead);
-    g.strokeStyle = "#e5c76b";
+    g.strokeStyle = v("--warn-fg");
     g.lineWidth = 1.5;
     g.beginPath();
     g.moveTo(x, waveTop);
@@ -274,16 +292,16 @@
     g.font = "0.65rem ui-monospace, monospace";
     const tw = g.measureText(label).width + 10;
     const bx = Math.min(Math.max(PAD_L, x - tw / 2), PAD_L + plotW - tw);
-    g.fillStyle = "#e5c76b";
+    g.fillStyle = v("--warn-fg");
     g.beginPath();
     g.roundRect(bx, 2, tw, RULER_H - 6, 4);
     g.fill();
-    g.fillStyle = "#14151a";
+    g.fillStyle = v("--background");
     g.textAlign = "center";
     g.fillText(label, bx + tw / 2, RULER_H - 9);
 
     if (hover !== null && !dragging) {
-      g.strokeStyle = "rgba(232, 232, 236, 0.28)";
+      g.strokeStyle = v("--foreground", 0.28);
       g.lineWidth = 1;
       g.beginPath();
       const hx = timeToX(hover);
@@ -299,15 +317,15 @@
     const nice = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
     const step = nice.find((n) => n >= raw) ?? nice[nice.length - 1]!;
 
-    g.fillStyle = "#14151a";
+    g.fillStyle = v("--background");
     g.fillRect(0, 0, w, RULER_H);
-    g.strokeStyle = "#2a2d36";
+    g.strokeStyle = v("--border");
     g.beginPath();
     g.moveTo(0, RULER_H - 0.5);
     g.lineTo(w, RULER_H - 0.5);
     g.stroke();
 
-    g.fillStyle = "#8b8e9a";
+    g.fillStyle = v("--muted-foreground");
     g.font = "0.62rem ui-monospace, monospace";
     g.textAlign = "left";
     for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
@@ -404,5 +422,5 @@
 
 <style>
   .wave-host{ position:relative; width:100%; }
-  canvas{ display:block; width:100%; border-radius:10px; background:#14151a; border:1px solid #2a2d36; cursor:crosshair; touch-action:none; }
+  canvas{ display:block; width:100%; border-radius:10px; background:var(--background); border:1px solid var(--border); cursor:crosshair; touch-action:none; }
 </style>

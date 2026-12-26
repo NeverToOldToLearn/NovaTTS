@@ -3,7 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "description": "NovaTTS — universal local VN TTS (backend + Tauri GUI)",
-  "workspaces": ["gui"],
+  "workspaces": [
+    "gui"
+  ],
   "scripts": {
     "setup": "powershell -NoProfile -ExecutionPolicy Bypass -File ./setup.ps1",
     "install:all": "npm run setup",
@@ -22,5 +24,8 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
   }
 }

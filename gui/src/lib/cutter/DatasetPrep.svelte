@@ -320,40 +320,40 @@
   .prep{ display:flex; flex-direction:column; gap:0.8rem; max-width:900px; }
   .head{ display:flex; justify-content:space-between; align-items:flex-start; gap:1rem; }
   .head h2{ margin:0; font-size:1.2rem; letter-spacing:-0.02em; }
-  .subtitle{ margin:0.2rem 0 0; color:#8b8e9a; font-size:0.82rem; }
-  .pill{ background:#1e2027; border:1px solid #2a2d36; border-radius:999px; padding:0.3rem 0.7rem; font-size:0.75rem; font-family:ui-monospace,monospace; color:#8b8e9a; white-space:nowrap; }
-  .pill.running{ border-color:#4a5aa8; color:#a8b8e6; }
-  .panel{ background:#1e2027; border:1px solid #2a2d36; border-radius:12px; padding:0.85rem 1rem; display:flex; flex-direction:column; gap:0.6rem; }
+  .subtitle{ margin:0.2rem 0 0; color:var(--muted-foreground); font-size:0.82rem; }
+  .pill{ background:var(--card); border:1px solid var(--border); border-radius:999px; padding:0.3rem 0.7rem; font-size:0.75rem; font-family:ui-monospace,monospace; color:var(--muted-foreground); white-space:nowrap; }
+  .pill.running{ border-color:var(--accent-border); color:var(--info-fg); }
+  .panel{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:0.85rem 1rem; display:flex; flex-direction:column; gap:0.6rem; }
   .panel h3{ margin:0; font-size:0.92rem; letter-spacing:-0.01em; }
   .row{ display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; }
   .spacer{ flex:1; }
   .f{ display:flex; flex-direction:column; gap:0.2rem; min-width:0; }
   .f.sm{ max-width:180px; }
-  .f > span{ font-size:0.7rem; text-transform:uppercase; letter-spacing:0.05em; color:#8b8e9a; font-weight:600; }
+  .f > span{ font-size:0.7rem; text-transform:uppercase; letter-spacing:0.05em; color:var(--muted-foreground); font-weight:600; }
   .fv{ display:flex; gap:0.4rem; align-items:center; }
   .fv input{ flex:1; min-width:0; }
-  .dot{ font-size:0.8rem; font-weight:700; color:#e5484d; min-width:1.1rem; text-align:center; }
-  .dot.ok{ color:#30a46c; }
+  .dot{ font-size:0.8rem; font-weight:700; color:var(--danger); min-width:1.1rem; text-align:center; }
+  .dot.ok{ color:var(--ok); }
   .counts{ display:flex; gap:0.5rem; font-family:ui-monospace,monospace; font-size:0.8rem; }
-  .counts .ok{ color:#30a46c; } .counts .bad{ color:#e5484d; } .counts .tot{ color:#6b6e79; }
-  .bar{ height:8px; background:#14151a; border:1px solid #2a2d36; border-radius:999px; overflow:hidden; }
-  .bar .fill{ height:100%; background:#3b4b8f; transition:width 0.3s ease; }
-  .cur{ margin:0; color:#8b8e9a; font-size:0.75rem; }
-  .log pre{ margin:0; background:#14151a; border:1px solid #2a2d36; border-radius:9px; padding:0.6rem 0.7rem; max-height:260px; overflow:auto; font-size:0.74rem; line-height:1.45; color:#b6b8c0; white-space:pre-wrap; word-break:break-word; }
-  .chk{ display:flex; gap:0.5rem; align-items:flex-start; font-size:0.84rem; color:#b6b8c0; cursor:pointer; line-height:1.4; }
-  .chk input{ accent-color:#3b4b8f; margin-top:0.2rem; }
-  .chk em{ font-style:normal; color:#8b8e9a; }
-  .muted{ margin:0; color:#8b8e9a; font-size:0.78rem; }
-  .muted code{ background:#232634; padding:0.05rem 0.3rem; border-radius:4px; font-size:0.72rem; }
-  .foot{ margin:0; color:#6b6e79; font-size:0.75rem; }
-  .foot code{ background:#232634; padding:0.05rem 0.3rem; border-radius:4px; font-size:0.72rem; }
-  input,select{ background:#14151a; border:1px solid #343842; color:#e8e8ec; border-radius:9px; padding:0.45rem 0.6rem; font-size:0.85rem; line-height:1.2; }
+  .counts .ok{ color:var(--ok); } .counts .bad{ color:var(--danger); } .counts .tot{ color:var(--faint-foreground); }
+  .bar{ height:8px; background:var(--background); border:1px solid var(--border); border-radius:999px; overflow:hidden; }
+  .bar .fill{ height:100%; background:var(--accent); transition:width 0.3s ease; }
+  .cur{ margin:0; color:var(--muted-foreground); font-size:0.75rem; }
+  .log pre{ margin:0; background:var(--background); border:1px solid var(--border); border-radius:9px; padding:0.6rem 0.7rem; max-height:260px; overflow:auto; font-size:0.74rem; line-height:1.45; color:var(--soft-foreground); white-space:pre-wrap; word-break:break-word; }
+  .chk{ display:flex; gap:0.5rem; align-items:flex-start; font-size:0.84rem; color:var(--soft-foreground); cursor:pointer; line-height:1.4; }
+  .chk input{ accent-color:var(--accent); margin-top:0.2rem; }
+  .chk em{ font-style:normal; color:var(--muted-foreground); }
+  .muted{ margin:0; color:var(--muted-foreground); font-size:0.78rem; }
+  .muted code{ background:var(--ghost-bg); padding:0.05rem 0.3rem; border-radius:4px; font-size:0.72rem; }
+  .foot{ margin:0; color:var(--faint-foreground); font-size:0.75rem; }
+  .foot code{ background:var(--ghost-bg); padding:0.05rem 0.3rem; border-radius:4px; font-size:0.72rem; }
+  input,select{ background:var(--background); border:1px solid var(--control-border); color:var(--foreground); border-radius:9px; padding:0.45rem 0.6rem; font-size:0.85rem; line-height:1.2; }
   input[type="checkbox"]{ padding:0; width:1rem; height:1rem; flex:none; }
   input.mono{ font-family:ui-monospace,monospace; }
-  input:focus,select:focus{ outline:none; border-color:#4a5aa8; box-shadow:0 0 0 3px rgba(59,75,143,0.25); }
-  button{ background:#3b4b8f; color:#fff; border:none; border-radius:9px; padding:0.5rem 0.85rem; cursor:pointer; font-size:0.84rem; font-weight:550; line-height:1; white-space:nowrap; }
-  button:hover:not(:disabled){ background:#4458aa; } button:active:not(:disabled){ background:#35468a; }
-  button.ghost{ background:#232634; color:#e8e8ec; } button.ghost:hover:not(:disabled){ background:#2a2e40; }
+  input:focus,select:focus{ outline:none; border-color:var(--accent-border); box-shadow:0 0 0 3px rgba(59,75,143,0.25); }
+  button{ background:var(--accent); color:var(--on-accent); border:none; border-radius:9px; padding:0.5rem 0.85rem; cursor:pointer; font-size:0.84rem; font-weight:550; line-height:1; white-space:nowrap; }
+  button:hover:not(:disabled){ background:var(--accent-hover); } button:active:not(:disabled){ background:var(--accent-active); }
+  button.ghost{ background:var(--ghost-bg); color:var(--foreground); } button.ghost:hover:not(:disabled){ background:var(--surface-hover); }
   button.sm{ padding:0.4rem 0.6rem; font-size:0.76rem; }
   button:disabled{ opacity:0.45; cursor:default; }
 </style>

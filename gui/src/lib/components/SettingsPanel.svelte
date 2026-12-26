@@ -5,6 +5,7 @@
   import { luna } from "../luna";
   import type { PathStatus, SettingsData, SettingsResponse } from "../types";
   import PathField from "./PathField.svelte";
+  import { applyTheme, loadTheme, THEMES, type ThemeId } from "../theme";
 
   let { onrunsetup = () => {} }: { onrunsetup?: () => void } = $props();
 
@@ -16,6 +17,7 @@
   let saving = $state(false);
   let testing = $state(false);
   let converting = $state(false);
+  let theme = $state<ThemeId>(loadTheme());
   let convertForce = $state(false);
 
   let af: AutoForwardStatus | null = $state(null);
@@ -227,6 +229,44 @@
 
   {#if err}<p class="callout error">{err}</p>{/if}
   {#if info}<p class="callout info">{info}</p>{/if}
+
+  <div class="section">
+    <h3>Appearance</h3>
+    <p class="muted small">
+      Choose a theme. Status marks (✓/✗) and lamps follow the theme, so a
+      green lamp always means "ok" in whatever palette you pick. The choice
+      is saved on this machine and also applies to the Perfect Cut window.
+    </p>
+    <label class="field-row">
+      <span class="fk">Theme</span>
+      <select
+        aria-label="Theme"
+        value={theme}
+        onchange={(e) => { theme = applyTheme((e.currentTarget as HTMLSelectElement).value as ThemeId); }}
+      >
+        {#each THEMES as t}
+          <option value={t.id}>{t.label}</option>
+        {/each}
+      </select>
+    </label>
+    <span class="muted small">{THEMES.find((t) => t.id === theme)?.description ?? ""}</span>
+    <div class="theme-preview" aria-hidden="true">
+      {#each THEMES as t}
+        <button
+          type="button"
+          class="ghost theme-swatch"
+          class:selected={theme === t.id}
+          title={t.label}
+          onclick={() => { theme = applyTheme(t.id); }}
+        >
+          <span class="sw" style="background:{t.swatches[0]}"></span>
+          <span class="sw" style="background:{t.swatches[1]}"></span>
+          <span class="sw" style="background:{t.swatches[2]}"></span>
+          <span class="check-mark" class:ok={theme === t.id}>{theme === t.id ? "✓" : ""}</span>
+        </button>
+      {/each}
+    </div>
+  </div>
 
   <div class="section">
     <h3>Qwen Engine</h3>
@@ -502,4 +542,8 @@
   .dot{ font-size:0.8rem; font-weight:700; color:var(--danger); min-width:1.2rem; text-align:center; }
   .dot.ok{ color:var(--ok); }
   .actions{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; }
+  .theme-preview{ display:flex; gap:0.5rem; flex-wrap:wrap; }
+  .theme-swatch{ display:inline-flex; align-items:center; gap:0.3rem; padding:0.4rem 0.55rem; }
+  .theme-swatch.selected{ border:1px solid var(--accent-border); box-shadow:0 0 0 2px var(--accent-ring); }
+  .sw{ width:14px; height:14px; border-radius:3px; border:1px solid var(--border-strong); display:inline-block; }
 </style>

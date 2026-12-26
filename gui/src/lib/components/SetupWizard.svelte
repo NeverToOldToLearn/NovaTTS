@@ -194,8 +194,8 @@
     width: min(720px, 100%);
     max-height: 100%;
     overflow-y: auto;
-    background: #1b1d24;
-    border: 1px solid #2a2d36;
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
     border-radius: 14px;
     padding: 1.3rem 1.4rem;
     display: flex;
@@ -206,14 +206,14 @@
   h2 { margin: 0; font-size: 1.2rem; letter-spacing: -0.02em; }
   .subtitle { margin: 0.35rem 0 0; font-size: 0.85rem; line-height: 1.5; }
   code {
-    background: #232634;
+    background: var(--ghost-bg);
     border-radius: 5px;
     padding: 0.08rem 0.3rem;
     font-size: 0.78rem;
     font-family: ui-monospace, monospace;
   }
   .grid { display: flex; flex-direction: column; gap: 0.75rem; }
-  .muted { color: #8b8e9a; }
+  .muted { color: var(--muted-foreground); }
   .small { font-size: 0.8rem; margin: 0; }
   footer { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
   .spacer { flex: 1; }

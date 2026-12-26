@@ -4,6 +4,7 @@
   import { openCutter } from "../cutter/tauri";
   import type { LunaStatus } from "../luna";
   import type { EventEntry, ServerStatus, SettingsResponse } from "../types";
+  import PathField from "./PathField.svelte";
 
   // Luna lives on its own sidebar tab (LunaPanel.svelte); the Dashboard only
   // keeps a small connection pill so the state stays visible at a glance.
@@ -42,6 +43,17 @@
   let importing = $state(false);
   let folderPath = $state("");
   let folders: Record<string, string> = $state({});
+  // Folder linking is always available: the target game is chosen here
+  // (not only when the backend already reports an active game), so the
+  // field is visible even with no/default game selected.
+  let gameList: string[] = $state([]);
+  let activeGame = $state("");
+  let linkGame = $state("");
+  let newLinkGame = $state("");
+  let linkEditing = $state(false);
+  const statusGame = $derived((status as ServerStatus | null)?.game ?? "");
+  const targetGame = $derived(linkGame || statusGame || activeGame || "");
+  const linkedForTarget = $derived(targetGame ? folders[targetGame] ?? "" : "");
   let linkMsg = $state("");
   let linkBusy = $state(false);
   let cutterMsg = $state("");
@@ -178,7 +190,15 @@
       health = await api.health();
       status = await api.status();
       qwen = (status?.qwen_mgr as unknown as QwenStatus) ?? await api.qwenStatus();
-      try { folders = (await api.games()).folders ?? {}; } catch {}
+      try {
+        const g = await api.games();
+        folders = g.folders ?? {};
+        gameList = g.games ?? [];
+        activeGame = g.active ?? "";
+        if (!linkGame || !gameList.includes(linkGame)) {
+          linkGame = status?.game || activeGame || gameList[0] || "";
+        }
+      } catch {}
       try { syncAutoForward(await api.autoForwardStatus()); } catch {}
     } catch { health = null; status = null; }
     if (logging) { try { events = await api.events(80); } catch {} }
@@ -200,22 +220,32 @@
     }
   };
   const linkFolder = async () => {
-    const game = status?.game; const folder = folderPath.trim();
+    // Create the game first if a brand-new name was typed, then make it
+    // active so the link lands on the game the user actually picked.
+    let game = linkGame.trim() || newLinkGame.trim();
+    const folder = folderPath.trim();
     if (!game || !folder || linkBusy) return;
     linkBusy = true; linkMsg = "";
     try {
+      if (!gameList.includes(game)) {
+        await api.createGame(game);
+        gameList = [...gameList, game];
+        linkGame = game;
+      }
+      if (game !== (status?.game || activeGame)) await api.setActiveGame(game);
       const r = await api.linkGameFolder(game, folder);
       const helperMsg = r.renpy ? `mod: ${r.helper}` : "geen RenPy-mod nodig";
       linkMsg = `Gekoppeld — ${helperMsg}${r.migrated ? " · speakers verhuisd" : ""}${r.helper === "foreign" ? " · LET OP: eigen bestand met mod-naam blijft staan" : ""}`;
       folderPath = "";
+      linkEditing = false;
     } catch (e) { linkMsg = `Koppelen mislukt: ${(e as Error).message}`; }
     linkBusy = false; await poll();
   };
   const unlinkFolder = async () => {
-    const game = status?.game;
+    const game = targetGame;
     if (!game || linkBusy) return;
     linkBusy = true; linkMsg = "";
-    try { await api.unlinkGameFolder(game); linkMsg = "Ontkoppeld — speakers staan weer in de data-map."; }
+    try { await api.unlinkGameFolder(game); linkMsg = "Ontkoppeld — speakers staan weer in de data-map."; linkEditing = true; }
     catch (e) { linkMsg = `Ontkoppelen mislukt: ${(e as Error).message}`; }
     linkBusy = false; await poll();
   };
@@ -343,19 +373,31 @@
             </label>
             {#if af?.capture_hotkey_conflict}<span class="hint">Capture key equals the toggle key — capture is off.</span>{/if}
           </div>
-          <div class="row">
-            {#if status?.game}
-              {#if folders[status.game]}
-                <span class="mono small wrap" title={folders[status.game]}>🔗 {folders[status.game]}</span>
-                <button class="ghost" onclick={unlinkFolder} disabled={linkBusy}>Unlink</button>
+          <div class="link-row">
+            <label class="link-game">
+              <span class="k">Game</span>
+              {#if gameList.length}
+                <select aria-label="Game to link a folder for" bind:value={linkGame}>
+                  {#each gameList as g}<option value={g}>{g}</option>{/each}
+                </select>
               {:else}
-                <input class="field grow" bind:value={folderPath} placeholder="Game folder (RenPy or any engine)…" onkeydown={(e) => e.key === "Enter" && linkFolder()} />
-                <button class="ghost" onclick={linkFolder} disabled={linkBusy || !folderPath.trim()}>{linkBusy ? "…" : "Link folder"}</button>
+                <input class="field" bind:value={newLinkGame} placeholder="New game name…" aria-label="New game name" />
               {/if}
+            </label>
+            {#if linkedForTarget && !linkEditing}
+              <span class="lamp ok" title="Folder linked"></span>
+              <span class="mono small wrap" title={linkedForTarget}>🔗 {linkedForTarget}</span>
+              <button class="ghost" onclick={() => (linkEditing = true)} disabled={linkBusy}>Change folder…</button>
+              <button class="ghost" onclick={unlinkFolder} disabled={linkBusy}>Unlink</button>
             {:else}
-              <span class="hint">Pick an active game above first — the folder link is saved with it.</span>
+              <div class="link-path">
+                <PathField label="Game folder" kind="dir" bind:value={folderPath} placeholder="Game folder (RenPy or any engine)…" />
+              </div>
+              <button onclick={linkFolder} disabled={linkBusy || !folderPath.trim() || (!linkGame.trim() && !newLinkGame.trim())}>{linkBusy ? "…" : linkedForTarget ? "Relink folder" : "Link folder"}</button>
+              {#if linkedForTarget}<button class="ghost" onclick={() => { linkEditing = false; folderPath = ""; }}>Cancel</button>{/if}
             {/if}
           </div>
+          <span class="hint">Pick a game (or type a new one), browse to its folder and link — no active game needed first.</span>
           {#if linkMsg}<span class="hint">{linkMsg}</span>{/if}
           {#if afMsg}<span class="hint">{afMsg}</span>{/if}
           <span class="hint">Enable, target capture, delay and test live under Settings → Auto-forward.</span>
@@ -447,6 +489,9 @@
   .section h3{ font-size:0.98rem; }
   .pill{ font-size:0.72rem; font-weight:650; padding:0.2rem 0.55rem; border-radius:999px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger-fg); }
   .pill.ok{ background:var(--ok-bg); border-color:var(--ok-border); color:var(--ok-fg); }
+  .link-row{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:flex-end; }
+  .link-game{ display:flex; flex-direction:column; gap:0.2rem; }
+  .link-path{ flex:1 1 260px; min-width:220px; }
   .af-row{ display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; }
   .af-inline{ display:flex; align-items:center; gap:0.35rem; }
   .k{ color:var(--muted-foreground); font-size:0.82rem; white-space:nowrap; }

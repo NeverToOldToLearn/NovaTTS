@@ -1,5 +1,10 @@
 import { mount } from "svelte";
 import "./styles.css";
+import { applyTheme, loadTheme } from "./lib/theme";
+
+// Paint the saved theme before the first render so neither window flashes
+// the default palette.
+applyTheme(loadTheme(), false);
 import App from "./App.svelte";
 import CutterApp from "./lib/cutter/CutterApp.svelte";
 

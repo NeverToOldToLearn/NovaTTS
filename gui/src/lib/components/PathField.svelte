@@ -80,7 +80,7 @@
 <style>
   .fk {
     font-size: 0.78rem;
-    color: #8b8e9a;
+    color: var(--muted-foreground);
     font-weight: 550;
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -95,10 +95,10 @@
   .dot {
     font-size: 0.8rem;
     font-weight: 700;
-    color: #e5484d;
+    color: var(--danger);
     min-width: 1.2rem;
     text-align: center;
   }
-  .dot.ok { color: #30a46c; }
-  .err { color: #ffb4b4; font-size: 0.78rem; word-break: break-word; }
+  .dot.ok { color: var(--ok); }
+  .err { color: var(--danger-fg); font-size: 0.78rem; word-break: break-word; }
 </style>

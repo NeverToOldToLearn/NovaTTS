@@ -11,6 +11,7 @@
   import { isDesktop } from "./lib/cutter/tauri";
   import { luna, type HookName, type LunaGames, type LunaStatus } from "./lib/luna";
   import type { SettingsResponse } from "./lib/types";
+  import { applyTheme, loadTheme, THEMES, type ThemeId } from "./lib/theme";
 
   type Tab = "dashboard" | "speakers" | "blacklist" | "luna" | "voicedesign" | "settings";
 
@@ -31,6 +32,7 @@
   );
 
   let fullscreen = $state(false);
+  let theme = $state<ThemeId>(loadTheme());
   let windowMsg = $state("");
   let fontScale = $state(1);
   const BASE_FONT_SIZE = 14;
@@ -160,6 +162,19 @@
       <button type="button" class="ghost fullscreen-toggle" onclick={() => void setWindowFullscreen(!fullscreen)}>
         {fullscreen ? "Exit full screen" : "Open full screen"}
       </button>
+      <label class="theme-pick">
+        <span>Theme</span>
+        <select
+          aria-label="Theme"
+          value={theme}
+          onchange={(e) => { theme = applyTheme((e.currentTarget as HTMLSelectElement).value as ThemeId); }}
+        >
+          {#each THEMES as t}
+            <option value={t.id}>{t.label}</option>
+          {/each}
+        </select>
+      </label>
+      <span class="zoom-label">{THEMES.find((t) => t.id === theme)?.description ?? ""}</span>
       <span class="zoom-label">Text zoom {Math.round(fontScale * 100)}%</span>
       {#if windowMsg}<span class="window-msg">{windowMsg}</span>{/if}
       <p class="hint shortcut-hint">Ctrl+wheel zooms text · Ctrl+Enter toggles full screen · Esc exits.</p>
@@ -233,8 +248,10 @@
     letter-spacing: -0.02em;
     font-weight: 750;
   }
-  .brand-sub{ font-size:0.72rem; color:#8b8e9a; letter-spacing:0.04em; }
+  .brand-sub{ font-size:0.72rem; color:var(--muted-foreground); letter-spacing:0.04em; }
   .fullscreen-toggle{ width:100%; margin-top:0.65rem; padding:0.45rem 0.6rem; font-size:0.78rem; }
+  .theme-pick{ display:flex; flex-direction:column; gap:0.3rem; margin-top:0.65rem; font-size:0.78rem; color:var(--muted-foreground); }
+  .theme-pick select{ width:100%; }
   .zoom-label{ display:block; margin-top:0.35rem; color:var(--muted-foreground); font-size:0.72rem; }
   .window-msg{ display:block; margin-top:0.35rem; color:var(--warn-fg); font-size:0.72rem; line-height:1.35; }
   .shortcut-hint{ margin:0.55rem 0 0; border-top:none; padding-top:0; }
@@ -250,24 +267,24 @@
     border: 1px solid transparent;
     border-radius: 10px;
     background: transparent;
-    color: #b6b8c0;
+    color: var(--soft-foreground);
     cursor: pointer;
     font-size: 0.9rem;
     font-weight: 500;
   }
   .ico{ width:1.1rem; text-align:center; font-size:0.85rem; opacity:0.9; }
   nav button:hover {
-    background: #232634;
-    border-color:#2a2d36;
-    color:#e8e8ec;
+    background: var(--ghost-bg);
+    border-color:var(--border);
+    color:var(--foreground);
   }
   nav button.active {
-    background: #3b4b8f;
-    border-color:#4a5aa8;
-    color: #fff;
+    background: var(--accent);
+    border-color:var(--accent-border);
+    color: var(--on-accent);
   }
-  .hint{ margin:auto 0 0; color:#6b6e79; font-size:0.72rem; line-height:1.4; border-top:1px solid #2a2d36; padding-top:0.75rem; }
-  .hint code{ background:#232634; padding:0.1rem 0.3rem; border-radius:5px; font-size:0.7rem; }
+  .hint{ margin:auto 0 0; color:var(--faint-foreground); font-size:0.72rem; line-height:1.4; border-top:1px solid var(--border); padding-top:0.75rem; }
+  .hint code{ background:var(--ghost-bg); padding:0.1rem 0.3rem; border-radius:5px; font-size:0.7rem; }
   .content {
     flex: 1;
     min-width:0;

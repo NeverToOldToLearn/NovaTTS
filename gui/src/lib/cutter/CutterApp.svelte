@@ -138,28 +138,28 @@
 </div>
 
 <style>
-  .app{ display:flex; flex-direction:column; height:100vh; background:#14151a; color:#e8e8ec; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; }
-  .bar{ display:flex; align-items:center; gap:1rem; padding:0.6rem 1rem; background:#1b1d24; border-bottom:1px solid #2a2d36; flex-wrap:wrap; }
+  .app{ display:flex; flex-direction:column; height:100vh; background:var(--background); color:var(--foreground); font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; }
+  .bar{ display:flex; align-items:center; gap:1rem; padding:0.6rem 1rem; background:var(--surface-alt); border-bottom:1px solid var(--border); flex-wrap:wrap; }
   .brand{ display:flex; align-items:center; gap:0.55rem; }
-  .mark{ font-size:1.1rem; color:#6c8fc7; }
+  .mark{ font-size:1.1rem; color:var(--accent-soft); }
   .titles{ display:flex; flex-direction:column; line-height:1.2; }
   .titles strong{ font-size:0.95rem; letter-spacing:-0.01em; }
-  .sub{ font-size:0.68rem; color:#8b8e9a; letter-spacing:0.04em; }
+  .sub{ font-size:0.68rem; color:var(--muted-foreground); letter-spacing:0.04em; }
   nav{ display:flex; gap:0.3rem; margin-left:auto; }
-  nav button{ background:transparent; color:#b6b8c0; border:1px solid transparent; border-radius:9px; padding:0.42rem 0.8rem; cursor:pointer; font-size:0.84rem; font-weight:500; }
-  nav button:hover{ background:#232634; border-color:#2a2d36; color:#e8e8ec; }
-  nav button.active{ background:#3b4b8f; border-color:#4a5aa8; color:#fff; }
-  .health{ display:inline-flex; align-items:center; gap:0.4rem; background:#1e2027; border:1px solid #2a2d36; border-radius:999px; padding:0.25rem 0.65rem; font-size:0.72rem; font-weight:600; color:#8b8e9a; }
-  .health::before{ content:""; width:7px; height:7px; border-radius:50%; background:#e5484d; }
-  .health.ok::before{ background:#30a46c; }
+  nav button{ background:transparent; color:var(--soft-foreground); border:1px solid transparent; border-radius:9px; padding:0.42rem 0.8rem; cursor:pointer; font-size:0.84rem; font-weight:500; }
+  nav button:hover{ background:var(--ghost-bg); border-color:var(--border); color:var(--foreground); }
+  nav button.active{ background:var(--accent); border-color:var(--accent-border); color:var(--on-accent); }
+  .health{ display:inline-flex; align-items:center; gap:0.4rem; background:var(--card); border:1px solid var(--border); border-radius:999px; padding:0.25rem 0.65rem; font-size:0.72rem; font-weight:600; color:var(--muted-foreground); }
+  .health::before{ content:""; width:7px; height:7px; border-radius:50%; background:var(--danger); }
+  .health.ok::before{ background:var(--ok); }
   main{ flex:1; min-height:0; overflow-y:auto; padding:1rem 1.1rem 1.2rem; }
-  .status{ background:#1b1d24; border-top:1px solid #2a2d36; color:#8b8e9a; font-size:0.74rem; padding:0.4rem 1rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-family:ui-monospace,monospace; }
+  .status{ background:var(--surface-alt); border-top:1px solid var(--border); color:var(--muted-foreground); font-size:0.74rem; padding:0.4rem 1rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-family:ui-monospace,monospace; }
   .wait{ display:flex; flex-direction:column; gap:0.7rem; align-items:flex-start; max-width:56ch; }
   .wait p{ margin:0; font-size:0.88rem; line-height:1.5; }
-  .err{ color:#ffb4b4; background:#2a1f24; border:1px solid #3a2a2e; border-radius:10px; padding:0.7rem 0.85rem; }
-  .muted{ color:#8b8e9a; }
-  code{ background:#232634; padding:0.1rem 0.3rem; border-radius:5px; font-size:0.78rem; }
-  button{ background:#3b4b8f; color:#fff; border:none; border-radius:9px; padding:0.5rem 0.9rem; cursor:pointer; font-size:0.84rem; font-weight:550; }
-  button.ghost{ background:#232634; color:#e8e8ec; }
-  button.ghost:hover{ background:#2a2e40; }
+  .err{ color:var(--danger-fg); background:var(--danger-bg); border:1px solid var(--danger-border); border-radius:10px; padding:0.7rem 0.85rem; }
+  .muted{ color:var(--muted-foreground); }
+  code{ background:var(--ghost-bg); padding:0.1rem 0.3rem; border-radius:5px; font-size:0.78rem; }
+  button{ background:var(--accent); color:var(--on-accent); border:none; border-radius:9px; padding:0.5rem 0.9rem; cursor:pointer; font-size:0.84rem; font-weight:550; }
+  button.ghost{ background:var(--ghost-bg); color:var(--foreground); }
+  button.ghost:hover{ background:var(--surface-hover); }
 </style>
