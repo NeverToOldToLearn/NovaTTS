@@ -61,6 +61,20 @@
     try { await api.renameSpeaker(old, nn); editing = null; info = `Renamed ${old} → ${nn}`; await load(); }
     catch (e) { err = (e as Error).message; }
   };
+  let fixing = $state(false);
+  const fixMissing = async (speaker?: string) => {
+    fixing = true; err = ""; info = "";
+    try {
+      const r = await api.fixMissingVoices(speaker ?? "");
+      const parts = r.fixed.map((f) => `${f.speaker}: ${f.from} → ${f.to}`);
+      info = parts.length
+        ? `Reassigned ${parts.join(" · ")} (saved)`
+        : "Nothing to fix — no missing voices.";
+      await load();
+    } catch (e) { err = (e as Error).message; }
+    fixing = false;
+  };
+
   const preview = async (voice: string) => {
     if (!voice) return;
     previewBusy = voice; err = ""; info = "";
@@ -100,7 +114,13 @@
     <span class="pill">{Object.keys(speakers).length} speakers · {voices.length} voices {qwenOnline ? "● online" : "○ offline"}</span>
   </header>
 
-  {#if stale.length}<div class="banner">⚠ {stale.length} speaker(s) point to missing voices — reassign below.</div>{/if}
+  {#if stale.length}
+    <div class="banner">
+      ⚠ {stale.length} speaker(s) point to missing voices — pick a voice below, or let the
+      round-robin assign the next available one for you.
+      <button class="ghost small" onclick={() => fixMissing()} disabled={fixing}>{fixing ? "…" : "Fix all missing"}</button>
+    </div>
+  {/if}
   {#if err}<p class="callout error">{err}</p>{/if}
   {#if info}<p class="callout info">{info}</p>{/if}
 
@@ -137,6 +157,7 @@
           </div>
           <div class="actions">
             {#if s.name!==fallback}<button class="del" title="Remove speaker" onclick={()=>delSpeaker(s.name)}>✕</button>{/if}
+            {#if isStale(s.name, s.voice)}<button class="icon small rr" title="Reassign with the next available voice (round-robin, saved)" onclick={()=>fixMissing(s.name)} disabled={fixing}>↻</button>{/if}
           </div>
         </li>
       {/each}

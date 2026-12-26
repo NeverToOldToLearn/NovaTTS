@@ -5,7 +5,7 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
-use tauri::Manager;
+use tauri::{Manager, PhysicalPosition, PhysicalSize};
 
 mod perfect_cut;
 
@@ -463,6 +463,66 @@ fn spawn_backend(handle: &tauri::AppHandle, state: BackendHandle) {
     }
 }
 
+/// Borderless "full screen" for the main window, driven by the GUI sidebar
+/// button ("Open full screen" / "Exit full screen").
+///
+/// Deliberately NOT `set_fullscreen`: on Windows the OS full-screen
+/// transition desynchronises WebView2's mouse tracking under tao/wry — the
+/// visible pointer freezes while hover/click land on stale positions (same
+/// family as tauri-apps/tauri#11254 and #11788). Covering the whole monitor
+/// with a borderless window gives the same visual result without that
+/// transition, so mouse events stay in sync. The previous geometry is
+/// restored on exit.
+static FAKE_FULLSCREEN: Mutex<Option<(bool, Option<PhysicalPosition<i32>>, Option<PhysicalSize<u32>>)>> =
+    Mutex::new(None);
+
+#[tauri::command]
+fn main_fullscreen(app: tauri::AppHandle, fullscreen: Option<bool>) -> bool {
+    let Some(win) = app.get_webview_window(MAIN_WINDOW) else {
+        return false;
+    };
+    let active = FAKE_FULLSCREEN.lock().unwrap().is_some();
+    let target = fullscreen.unwrap_or(active);
+    if target == active {
+        return active;
+    }
+    if target {
+        // Remember where the window was, so exiting puts it back.
+        let saved = (
+            win.is_maximized().unwrap_or(false),
+            win.outer_position().ok(),
+            win.outer_size().ok(),
+        );
+        match win.current_monitor().ok().flatten() {
+            Some(monitor) => {
+                let pos = *monitor.position();
+                let size = *monitor.size();
+                let _ = win.set_decorations(false);
+                let _ = win.set_position(pos);
+                let _ = win.set_size(size);
+                *FAKE_FULLSCREEN.lock().unwrap() = Some(saved);
+            }
+            // No monitor info: leave the window untouched.
+            None => return active,
+        }
+    } else {
+        let saved = FAKE_FULLSCREEN.lock().unwrap().take();
+        let _ = win.set_decorations(true);
+        if let Some((was_maximized, pos, size)) = saved {
+            if let Some(pos) = pos {
+                let _ = win.set_position(pos);
+            }
+            if let Some(size) = size {
+                let _ = win.set_size(size);
+            }
+            if was_maximized {
+                let _ = win.maximize();
+            }
+        }
+    }
+    FAKE_FULLSCREEN.lock().unwrap().is_some()
+}
+
 fn shutdown_backend() -> Result<(), String> {
     let url = "http://127.0.0.1:8765/shutdown";
     ureq::post(url)
@@ -633,6 +693,7 @@ pub fn run() {
         .manage(BackendState(backend_state))
         .manage(FrontendState(frontend_state))
         .invoke_handler(tauri::generate_handler![
+            main_fullscreen,
             perfect_cut::open_cutter,
             perfect_cut::read_audio_file,
             perfect_cut::pick_wav,

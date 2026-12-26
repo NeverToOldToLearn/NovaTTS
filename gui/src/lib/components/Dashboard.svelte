@@ -2,8 +2,12 @@
   import { onMount } from "svelte";
   import { api, type AutoForwardStatus, type QwenStatus } from "../api";
   import { openCutter } from "../cutter/tauri";
-  import { luna, type HookMode, type HookName, type LunaGames, type LunaStatus } from "../luna";
-  import type { EventEntry, ServerStatus } from "../types";
+  import type { LunaStatus } from "../luna";
+  import type { EventEntry, ServerStatus, SettingsResponse } from "../types";
+
+  // Luna lives on its own sidebar tab (LunaPanel.svelte); the Dashboard only
+  // keeps a small connection pill so the state stays visible at a glance.
+  let { lunaStatus }: { lunaStatus: LunaStatus | null } = $props();
 
   // ---------------------------------------------------------------------------
   // Explicit Dashboard section visibility.
@@ -19,13 +23,12 @@
     autoForward: true,
     import: true,
     log: true,
-    // Luna is an external process; the card shows its connection state and
-    // stays useful even when Luna is closed (clipboard keeps working).
-    luna: true,
-    // Game windows and Luna's own game list. Starting Luna *with* a game uses
-    // Luna's `--Exec` argument; attaching a running game stays a step inside
-    // Luna's window.
-    lunaGames: true,
+    // Quick-add box for the blacklist right on the Dashboard; the full
+    // Blacklist tab stays as it is.
+    quickBlacklist: true,
+    // Backend path health check: green when every required directory is set,
+    // orange when the engine runs but one path failed — click to see which.
+    setupHealth: true,
   });
 
   let health: { qwen: boolean; status: string } | null = $state(null);
@@ -42,107 +45,68 @@
   let linkMsg = $state("");
   let linkBusy = $state(false);
   let cutterMsg = $state("");
-  let lunaStatus: LunaStatus | null = $state(null);
-  let lunaNames: HookName[] = $state([]);
-  let lunaBusy = $state(false);
-  let lunaMsg = $state("");
-  let lunaGames: LunaGames | null = $state(null);
-  let gamesBusy = $state(false);
-  let gamesMsg = $state("");
-  // Game discovery runs on a slower cadence than the status poll: it scans
-  // windows and reads Luna's game list from disk.
-  let gamesTick = 0;
+  // --- Quick blacklist add ---------------------------------------------------
+  let blQuick = $state("");
+  let blCustom: string[] = $state([]);
+  let blBusy = $state(false);
+  let blMsg = $state("");
 
-  const unregisteredNames = $derived(lunaNames.filter((n) => !n.registered));
-
-  // --- Luna hook -------------------------------------------------------------
-  const lunaPill = (s: LunaStatus | null) => {
-    if (!s?.available) return "unavailable";
-    if (s.connected) return "connected";
-    if (s.serverUp) return "server up";
-    if (s.processRunning) return "luna running";
-    return "offline";
+  const loadBlacklist = async () => {
+    try { blCustom = (await api.blacklist()).custom_words; } catch {}
   };
 
-  const applyLuna = (s: LunaStatus | null) => {
-    if (s) lunaStatus = s;
-  };
-
-  const setLunaMode = async (mode: HookMode) => {
-    lunaBusy = true; lunaMsg = "";
+  const quickBlacklistAdd = async () => {
+    const w = blQuick.trim();
+    if (!w || blBusy) return;
+    if (blCustom.includes(w)) { blMsg = `"${w}" is already on the blacklist.`; return; }
+    blBusy = true; blMsg = "";
     try {
-      const s = await luna.setMode(mode);
-      applyLuna(s);
-      lunaMsg = s ? `Hook mode saved: ${mode}.` : "Could not change the hook mode.";
-    } catch (e) {
-      lunaMsg = `Hook mode failed: ${(e as Error).message}`;
-    }
-    lunaBusy = false;
+      const d = await api.blacklist();
+      const next = [...d.custom_words, w];
+      await api.setBlacklist(next, d.enabled_presets);
+      blCustom = next;
+      blQuick = "";
+      blMsg = `"${w}" saved — active on the next clipboard line.`;
+    } catch (e) { blMsg = `Add failed: ${(e as Error).message}`; }
+    blBusy = false;
   };
 
-  const reconnectLuna = async () => {
-    lunaBusy = true; lunaMsg = "";
-    try {
-      const s = await luna.reconnect();
-      applyLuna(s);
-      lunaMsg = s?.connected ? "Reconnected to Luna." : "Reconnect requested — Luna is not answering yet.";
-    } catch (e) {
-      lunaMsg = `Reconnect failed: ${(e as Error).message}`;
-    }
-    lunaBusy = false;
-  };
+  // --- Backend path health ---------------------------------------------------
+  // Green when every required directory is filled in and exists; orange when
+  // the engine runs but one path failed; red when the engine is not up. Click
+  // the indicator to see — briefly — which directory is not set.
+  let settingsData: SettingsResponse | null = $state(null);
+  let healthOpen = $state(false);
 
-  const launchLuna = async () => {
-    lunaBusy = true; lunaMsg = "";
-    try {
-      const r = await luna.launch();
-      applyLuna(r.state);
-      lunaMsg = r.message || r.status;
-    } catch (e) {
-      lunaMsg = `Start failed: ${(e as Error).message}`;
-    }
-    lunaBusy = false;
-    gamesTick = 0;
-  };
+  const REQUIRED_PATHS: [string, string][] = [
+    ["qwen_bin", "tts-server binary"],
+    ["qwen_model", "voice model (.gguf)"],
+    ["qwen_codec", "voice codec (.gguf)"],
+    ["qwen_samples_dir", "voice samples folder"],
+    ["emotion_sounds_dir", "emotion sounds folder"],
+  ];
 
-  // --- Luna game attach ------------------------------------------------------
-  const refreshGames = async () => {
-    gamesBusy = true; gamesMsg = "";
-    try {
-      lunaGames = await luna.games();
-    } catch (e) {
-      gamesMsg = `Game list failed: ${(e as Error).message}`;
-    }
-    gamesBusy = false;
-    gamesTick = 0;
-  };
+  const setupMissing = $derived.by(() => {
+    const ps = settingsData?.path_status;
+    if (!ps) return null;
+    return REQUIRED_PATHS.filter(([key]) => !ps[key]?.exists);
+  });
 
-  const showLuna = async () => {
-    gamesBusy = true; gamesMsg = "";
-    try {
-      const r = await luna.focus();
-      applyLuna(r.state);
-      gamesMsg = r.message || r.status;
-    } catch (e) {
-      gamesMsg = `Show Luna failed: ${(e as Error).message}`;
-    }
-    gamesBusy = false;
-    gamesTick = 0;
-  };
+  const setupState = $derived.by(() => {
+    if (!settingsData) return "unknown";
+    const missing = setupMissing ?? [];
+    if (missing.length === 0) return "ok";
+    return (qwen?.online || status?.qwen || health?.status === "ok") ? "warn" : "bad";
+  });
 
-  const startWithGame = async (uid: string) => {
-    gamesBusy = true; gamesMsg = "";
+  // --- Raw clipboard log -----------------------------------------------------
+  let logMsg = $state("");
+  const openRawLog = async () => {
+    logMsg = "";
     try {
-      const r = await luna.startGame(uid);
-      if (r.state) lunaGames = r.state;
-      gamesMsg = r.message || r.status;
-      // Luna needs a moment to boot before its websocket answers.
-      setTimeout(poll, 4000);
-    } catch (e) {
-      gamesMsg = `Start failed: ${(e as Error).message}`;
-    }
-    gamesBusy = false;
-    gamesTick = 0;
+      const r = await api.openClipboardLog();
+      logMsg = `Raw clipboard log opened: ${r.path}`;
+    } catch (e) { logMsg = (e as Error).message; }
   };
 
   const imp = $derived.by(() => status?.import_status ?? null);
@@ -175,24 +139,9 @@
     if (s.capture_hotkey !== afSeen.capture_hotkey) { afForm.capture_hotkey = s.capture_hotkey; afSeen.capture_hotkey = s.capture_hotkey; }
   };
 
-  const saveAutoForward = async () => {
-    afBusy = true; afMsg = "";
-    try {
-      const s = await api.setAutoForward({
-        enabled: afForm.enabled,
-        target: afForm.target.trim(),
-        delay: Number(afForm.delay) || 0.3,
-        hotkey: afForm.hotkey,
-        capture_hotkey: afForm.capture_hotkey,
-      });
-      syncAutoForward(s);
-      afMsg = s.enabled ? "Auto-forward enabled." : "Auto-forward saved (off).";
-    } catch (e) {
-      afMsg = `Save failed: ${(e as Error).message}`;
-    }
-    afBusy = false;
-  };
-
+  // The Dashboard keeps only the changeable hotkeys plus the game-folder link
+  // (slim block below). Enable, target capture, delay and test stay under
+  // Settings → Auto-forward, which talks to the same backend endpoint.
   const saveHotkey = async () => {
     afBusy = true; afMsg = "";
     try {
@@ -221,36 +170,6 @@
     afBusy = false;
   };
 
-  const captureAutoForwardTarget = async () => {
-    afBusy = true; afMsg = "Capturing in 5 s — switch to the game window now…";
-    // The backend grabs the foreground window. Without a pause that is NovaTTS
-    // itself, so give the user time to tab back to the game.
-    await new Promise((r) => setTimeout(r, 5000));
-    try {
-      const r = await api.captureAutoForwardTarget();
-      syncAutoForward(r);
-      afMsg = r.title
-        ? `Target captured: ${r.title}`
-        : "Nothing captured — focus the game window and try again.";
-    } catch (e) {
-      afMsg = `Capture failed: ${(e as Error).message}`;
-    }
-    afBusy = false;
-  };
-
-  const testAutoForward = async () => {
-    afBusy = true; afMsg = "";
-    try {
-      const r = await api.testAutoForward();
-      afMsg = r.ok
-        ? `Test keystroke sent (${r.method ?? "ok"}${r.wid ? `, window ${r.wid}` : ""}).`
-        : `Test failed: ${r.reason ?? "unknown error"}`;
-    } catch (e) {
-      afMsg = `Test failed: ${(e as Error).message}`;
-    }
-    afBusy = false;
-  };
-
   // --- Engine / voices -------------------------------------------------------
   const levelOf = (t: string) => t === "error" ? "error" : t === "queued" ? "info" : t === "speaker_discovered" || t === "unassigned_speaker" ? "warn" : "muted";
 
@@ -263,19 +182,7 @@
       try { syncAutoForward(await api.autoForwardStatus()); } catch {}
     } catch { health = null; status = null; }
     if (logging) { try { events = await api.events(80); } catch {} }
-    if (sections.luna) {
-      try { lunaStatus = await luna.status(); lunaNames = await luna.names(); } catch {}
-    }
-    if (sections.lunaGames) {
-      if (!sections.luna) {
-        try { lunaStatus = await luna.status(); } catch {}
-      }
-      gamesTick += 1;
-      if (!lunaGames || gamesTick >= 4) {
-        gamesTick = 0;
-        try { lunaGames = await luna.games(); } catch {}
-      }
-    }
+    try { settingsData = await api.settings(); } catch {}
   };
 
   const qwenStart = async () => { qwenBusy = true; qwenMsg = ""; try { await api.qwenStart(); qwenMsg = "Qwen starting…"; } catch (e) { qwenMsg = `Failed: ${(e as Error).message}`; } qwenBusy = false; await poll(); };
@@ -312,7 +219,7 @@
     catch (e) { linkMsg = `Ontkoppelen mislukt: ${(e as Error).message}`; }
     linkBusy = false; await poll();
   };
-  onMount(() => { poll(); const id = setInterval(poll, 2500); return () => clearInterval(id); });
+  onMount(() => { poll(); void loadBlacklist(); const id = setInterval(poll, 2500); return () => clearInterval(id); });
 </script>
 
 <section class="dashboard">
@@ -321,7 +228,45 @@
       <h2>Dashboard</h2>
       <p class="subtitle">Engine, auto-forward and playback at a glance</p>
     </div>
-    <span class="health-dot" class:ok={health?.status === "ok"}>{health ? health.status : "offline"}</span>
+    <div class="head-pills">
+      {#if sections.setupHealth}
+        <button
+          type="button"
+          class="setup-health"
+          class:ok={setupState === "ok"}
+          class:warn={setupState === "warn"}
+          class:bad={setupState === "bad"}
+          onclick={() => (healthOpen = !healthOpen)}
+          title="Backend path check — click to see which directory is not set"
+        >
+          {#if setupState === "ok"}
+            <span class="mark">✓</span> all paths set
+          {:else if settingsData}
+            <span class="mark">⚠</span> {setupMissing?.length ?? "?"} path{(setupMissing?.length ?? 0) === 1 ? "" : "s"} not set
+          {:else}
+            <span class="mark">…</span> checking paths…
+          {/if}
+        </button>
+        {#if healthOpen && setupMissing?.length}
+          <ul class="health-list">
+            {#each setupMissing as [key, label]}
+              <li>
+                <span class="k">{label}</span>
+                <span class="mono small wrap">{settingsData?.path_status?.[key]?.path || "(empty)"}</span>
+                — not set or missing
+              </li>
+            {/each}
+            <li class="fix">Fix under Settings → Qwen Engine / Voice Samples.</li>
+          </ul>
+        {/if}
+      {/if}
+      {#if lunaStatus?.available}
+        <span class="pill" class:ok={lunaStatus.connected} title="Luna runs on its own tab when connected">
+          {lunaStatus.connected ? "luna connected" : lunaStatus.processRunning ? "luna running" : "luna offline"}
+        </span>
+      {/if}
+      <span class="health-dot" class:ok={health?.status === "ok"}>{health ? health.status : "offline"}</span>
+    </div>
   </header>
 
   {#if sections.game}
@@ -338,17 +283,18 @@
         <input class="field" bind:value={newGame} placeholder="New game name…" onkeydown={(e) => e.key === "Enter" && createGame()} />
         <button onclick={createGame} disabled={!newGame.trim()}>Add</button>
       </div>
-      {#if status?.game}
-        <div class="link-row">
-          {#if folders[status.game]}
-            <span class="mono small wrap" title={folders[status.game]}>🔗 {folders[status.game]}</span>
-            <button class="ghost" onclick={unlinkFolder} disabled={linkBusy}>Unlink</button>
-          {:else}
-            <input class="field" bind:value={folderPath} placeholder="Gamemap plakken… (RenPy- of andere spelmap)" onkeydown={(e) => e.key === "Enter" && linkFolder()} />
-            <button class="ghost" onclick={linkFolder} disabled={linkBusy || !folderPath.trim()}>{linkBusy ? "…" : "Link folder"}</button>
-          {/if}
+      {#if sections.quickBlacklist}
+        <div class="quick-blacklist">
+          <span class="k">Quick blacklist</span>
+          <input
+            class="field"
+            bind:value={blQuick}
+            placeholder="Word/phrase to strip from lines…"
+            onkeydown={(e) => e.key === "Enter" && quickBlacklistAdd()}
+          />
+          <button onclick={quickBlacklistAdd} disabled={blBusy || !blQuick.trim()}>{blBusy ? "…" : "Add"}</button>
+          {#if blMsg}<span class="hint">{blMsg}</span>{/if}
         </div>
-        {#if linkMsg}<span class="hint">{linkMsg}</span>{/if}
       {/if}
     </div>
   {/if}
@@ -378,17 +324,11 @@
       {#if sections.autoForward}
         <div class="section">
           <div class="panel-head">
-            <h3>Auto-forward</h3>
+            <h3>Auto-forward &amp; game link</h3>
             {#if af}<span class="pill" class:ok={af.enabled}>{af.enabled ? "on" : "off"}</span>{/if}
           </div>
           {#if af && !af.available}<p class="err">{af.reason || "Auto-forward is not available on this platform."}</p>{/if}
           <div class="af-row">
-            <input class="field grow" bind:value={afForm.target} placeholder="Game window title (case-insensitive)" />
-            <button class="ghost" title="Capture the foreground window after 5 seconds — saved with the active game" onclick={captureAutoForwardTarget} disabled={afBusy || !af?.can_capture}>{afBusy ? "…" : "Capture"}</button>
-            <label class="af-inline">
-              <span class="k">Delay</span>
-              <input class="field xs" type="number" bind:value={afForm.delay} min="0.1" max="30" step="0.1" />
-            </label>
             <label class="af-inline">
               <span class="k">Hotkey</span>
               <select class="field sm" bind:value={afForm.hotkey} onchange={saveHotkey} disabled={afBusy}>
@@ -403,22 +343,22 @@
             </label>
             {#if af?.capture_hotkey_conflict}<span class="hint">Capture key equals the toggle key — capture is off.</span>{/if}
           </div>
-          {#if af?.target_game}
-            <span class="hint">
-              {af.target_saved_for_game
-                ? `Window for ${af.target_game} is saved beside its speakers.`
-                : `New captures are saved with ${af.target_game}.`}
-            </span>
-          {/if}
           <div class="row">
-            <label class="toggle" title="Send Space to the game window after each clipboard line finishes">
-              <input type="checkbox" bind:checked={afForm.enabled} onchange={saveAutoForward} disabled={afBusy || !af?.available} />
-              Enable
-            </label>
-            <button onclick={saveAutoForward} disabled={afBusy || !af?.available}>Apply</button>
-            <button class="ghost" onclick={testAutoForward} disabled={afBusy || !af?.can_test}>Send test Space</button>
-            {#if afMsg}<span class="hint">{afMsg}</span>{/if}
+            {#if status?.game}
+              {#if folders[status.game]}
+                <span class="mono small wrap" title={folders[status.game]}>🔗 {folders[status.game]}</span>
+                <button class="ghost" onclick={unlinkFolder} disabled={linkBusy}>Unlink</button>
+              {:else}
+                <input class="field grow" bind:value={folderPath} placeholder="Game folder (RenPy or any engine)…" onkeydown={(e) => e.key === "Enter" && linkFolder()} />
+                <button class="ghost" onclick={linkFolder} disabled={linkBusy || !folderPath.trim()}>{linkBusy ? "…" : "Link folder"}</button>
+              {/if}
+            {:else}
+              <span class="hint">Pick an active game above first — the folder link is saved with it.</span>
+            {/if}
           </div>
+          {#if linkMsg}<span class="hint">{linkMsg}</span>{/if}
+          {#if afMsg}<span class="hint">{afMsg}</span>{/if}
+          <span class="hint">Enable, target capture, delay and test live under Settings → Auto-forward.</span>
         </div>
       {/if}
 
@@ -442,151 +382,6 @@
         </div>
       {/if}
 
-      {#if sections.luna}
-        <div class="section">
-          <div class="panel-head">
-            <h3>Luna Hook</h3>
-            <span class="pill" class:ok={lunaStatus?.connected}>{lunaPill(lunaStatus)}</span>
-          </div>
-          {#if lunaStatus?.available}
-            <div class="row">
-              <label class="af-inline">
-                <span class="k">Mode</span>
-                <select
-                  class="field sm"
-                  value={lunaStatus.mode}
-                  onchange={(e) => setLunaMode((e.target as HTMLSelectElement).value as HookMode)}
-                  disabled={lunaBusy}
-                >
-                  <option value="both">both (dedup)</option>
-                  <option value="luna">luna only</option>
-                  <option value="clipboard">clipboard only</option>
-                </select>
-              </label>
-              <button class="ghost" onclick={reconnectLuna} disabled={lunaBusy}>{lunaBusy ? "…" : "Reconnect"}</button>
-              <button
-                class="ghost"
-                onclick={launchLuna}
-                disabled={lunaBusy || !lunaStatus.canLaunch}
-                title={lunaStatus.canLaunch
-                  ? `Start ${lunaStatus.lunaExe}`
-                  : "Set the LunaTranslator executable under Settings to enable this button"}
-              >Start Luna</button>
-            </div>
-            <div class="row">
-              <span class="k">Endpoint</span>
-              <span class="mono small">{lunaStatus.host}:{lunaStatus.port}</span>
-              <span class="k">Adapter</span>
-              <span>{lunaStatus.adapterRunning ? (lunaStatus.connected ? "listening" : "reconnecting") : "stopped"}</span>
-            </div>
-            <div class="row">
-              <span class="k">Frames</span><span>{lunaStatus.received}</span>
-              <span class="k">Dropped</span><span>{lunaStatus.dropped}</span>
-              {#if lunaStatus.lastFiltered}<span class="k">Last drop</span><span>{lunaStatus.lastFiltered}</span>{/if}
-            </div>
-            {#if lunaStatus.lastLine}
-              <div class="mono small wrap">
-                last: {lunaStatus.lastLine.speaker ?? "narrator"} — {lunaStatus.lastLine.text}
-              </div>
-            {:else if lunaStatus.lastRaw}
-              <div class="mono small wrap">last raw: {lunaStatus.lastRaw}</div>
-            {/if}
-            {#if lunaStatus.lastError}<p class="err">{lunaStatus.lastError}</p>{/if}
-            {#if lunaStatus.processes.length}
-              <span class="hint mono small">detected: {lunaStatus.processes.join(", ")}</span>
-            {/if}
-            {#if unregisteredNames.length}
-              <span class="hint">
-                {unregisteredNames.length} unregistered name(s):
-                {unregisteredNames.map((n) => `${n.name}${n.count ? ` (${n.count})` : ""}`).join(", ")}
-                — add them under Characters to give them a voice.
-              </span>
-            {/if}
-            {#if lunaStatus.hint}<p class="hint">{lunaStatus.hint}</p>{/if}
-            {#if lunaMsg}<span class="hint">{lunaMsg}</span>{/if}
-          {:else}
-            <p class="hint">Luna is not reachable from the backend. The clipboard keeps working; start NovaTTS and reload.</p>
-          {/if}
-        </div>
-      {/if}
-
-    {#if sections.lunaGames}
-      <div class="section">
-        <div class="panel-head">
-          <h3>Game attach (Luna)</h3>
-          <span class="pill" class:ok={!!lunaStatus?.processRunning}>
-            {lunaStatus?.processRunning ? "luna running" : "luna closed"}
-          </span>
-        </div>
-        {#if lunaGames?.available}
-          <p class="hint">
-            NovaTTS can start Luna together with a game from Luna's own list. Attaching a game
-            that is already running stays a step inside Luna's window — Luna has no external
-            attach command.
-          </p>
-          {#if lunaGames.windows.length}
-            <span class="k">Running now — in Luna's game list</span>
-            {#each lunaGames.windows.slice(0, 4) as w (w.pid)}
-              <div class="row">
-                <span class="mono small wrap">{w.title}</span>
-                <span class="k">{w.name} · {w.lunaTitle}</span>
-              </div>
-            {/each}
-          {:else if lunaGames.otherWindows.length}
-            <span class="k">Running windows not in Luna's game list</span>
-            {#each lunaGames.otherWindows.slice(0, 2) as w (w.pid)}
-              <div class="row">
-                <span class="mono small wrap">{w.title}</span>
-                <span class="k">{w.name}</span>
-              </div>
-            {/each}
-            <span class="hint">
-              Add the game once in Luna's game manager so NovaTTS recognises it next time.
-            </span>
-          {:else}
-            <span class="hint">No game window detected right now.</span>
-          {/if}
-          <div class="row">
-            <button class="ghost" onclick={showLuna} disabled={gamesBusy || !lunaStatus?.processRunning}>
-              Show Luna
-            </button>
-            <span class="hint">then use Luna's “Attach process” on the game.</span>
-          </div>
-          {#if lunaGames.games.length}
-            <span class="k">Luna's game list ({lunaGames.games.length})</span>
-            {#each lunaGames.games.slice(0, 6) as g (g.uid)}
-              <div class="row">
-                <span class="mono small">{g.title}</span>
-                {#if g.running}<span class="k">running</span>{/if}
-                <button
-                  class="ghost"
-                  onclick={() => startWithGame(g.uid)}
-                  disabled={gamesBusy || g.running || !lunaStatus?.lunaExeExists || !!lunaStatus?.processRunning}
-                  title={g.running
-                    ? "This game is already running — attach it inside Luna"
-                    : "Start LunaTranslator and let Luna launch and hook this game (--Exec)"}
-                >Start with Luna</button>
-              </div>
-            {/each}
-            {#if lunaGames.games.length > 6}
-              <span class="hint">…and {lunaGames.games.length - 6} more in Luna's game manager.</span>
-            {/if}
-          {:else if lunaGames.storeError}
-            <span class="hint">{lunaGames.storeError}</span>
-          {/if}
-          <div class="row">
-            <button class="ghost" onclick={refreshGames} disabled={gamesBusy}>
-              {gamesBusy ? "…" : "Refresh games"}
-            </button>
-            {#if lunaGames.storeFile}<span class="mono small wrap">{lunaGames.storeFile}</span>{/if}
-          </div>
-          {#if lunaGames.hint}<p class="hint">{lunaGames.hint}</p>{/if}
-          {#if gamesMsg}<span class="hint">{gamesMsg}</span>{/if}
-        {:else}
-          <p class="hint">Game detection is not available from this backend.</p>
-        {/if}
-      </div>
-    {/if}
     </div>
 
     <div class="dash-col">
@@ -594,7 +389,15 @@
         <div class="section log-panel">
           <div class="log-head">
             <h3>Live log</h3>
-            <label class="toggle"><input type="checkbox" bind:checked={logging} /> auto</label>
+            <div class="log-actions">
+              <button
+                class="ghost log-btn"
+                onclick={openRawLog}
+                title="Open the raw clipboard log — every capture, verbatim, before any filtering"
+              >Clipboard raw log</button>
+              <label class="toggle"><input type="checkbox" bind:checked={logging} /> auto</label>
+            </div>
+            {#if logMsg}<span class="hint log-msg">{logMsg}</span>{/if}
           </div>
           <ul class="log-list">
             {#each events as e}<li class={levelOf(e.type)}><code>{e.type}</code><span class="payload">{JSON.stringify(e.payload)}</span></li>{:else}<li class="muted">No events yet — clipboard or TTS activity appears here.</li>{/each}
@@ -621,8 +424,17 @@
   .game-name{ font-size:0.95rem; }
   .game-controls{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; flex:1; justify-content:flex-end; }
   .game-controls select{ min-width:170px; flex:1 1 160px; max-width:220px; }
-  .link-row{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; flex-basis:100%; }
-  .link-row .field{ flex:1 1 220px; max-width:340px; }
+  .head-pills{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; align-self:center; }
+  .setup-health{ display:inline-flex; align-items:center; gap:0.35rem; background:var(--card); border:1px solid var(--border); border-radius:999px; padding:0.3rem 0.7rem; font-size:0.78rem; font-weight:600; color:var(--muted-foreground); }
+  .setup-health .mark{ font-size:0.8rem; font-weight:700; }
+  .setup-health.ok{ color:var(--foreground); border-color:var(--ok-border); background:var(--ok-bg); } .setup-health.ok .mark{ color:var(--ok); }
+  .setup-health.warn{ color:var(--warn-strong-fg); border-color:var(--warn-border); background:var(--warn-bg); } .setup-health.warn .mark{ color:var(--warn-fg); }
+  .setup-health.bad{ color:var(--danger-fg); border-color:var(--danger-border); background:var(--danger-bg); } .setup-health.bad .mark{ color:var(--danger); }
+  .health-list{ list-style:none; margin:0; padding:0.5rem 0.75rem; background:var(--warn-bg); border:1px solid var(--warn-border); border-radius:10px; font-size:0.8rem; display:flex; flex-direction:column; gap:0.3rem; }
+  .health-list li{ display:flex; gap:0.4rem; align-items:baseline; flex-wrap:wrap; color:var(--soft-foreground); }
+  .health-list li.fix{ color:var(--muted-foreground); font-size:0.74rem; }
+  .quick-blacklist{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; flex-basis:100%; }
+  .quick-blacklist .field{ flex:1 1 200px; max-width:300px; }
   .field{ flex:1 1 180px; max-width:240px; min-width:160px; }
   .field.grow{ flex:1 1 240px; max-width:none; min-width:180px; }
   .field.sm{ flex:0 1 130px; max-width:130px; min-width:110px; }
@@ -646,7 +458,10 @@
   .bar{ height:8px; background:var(--background); border:1px solid var(--border); border-radius:999px; overflow:hidden; }
   .bar .fill{ height:100%; background:var(--accent); transition:width 0.4s ease; }
   .log-panel{ padding:0; overflow:hidden; flex:1; min-height:0; }
-  .log-head{ display:flex; justify-content:space-between; align-items:center; padding:0.85rem 1rem 0.6rem; }
+  .log-head{ display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; padding:0.85rem 1rem 0.6rem; }
+  .log-actions{ display:flex; gap:0.5rem; align-items:center; }
+  .log-btn{ padding:0.35rem 0.7rem; font-size:0.76rem; }
+  .log-msg{ flex-basis:100%; }
   .toggle{ display:flex; align-items:center; gap:0.4rem; font-size:0.78rem; color:var(--muted-foreground); cursor:pointer; }
   .toggle input{ accent-color:var(--accent); }
   .log-list{ list-style:none; margin:0; padding:0; background:var(--background); border-top:1px solid var(--border); flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; font-size:0.78rem; }
