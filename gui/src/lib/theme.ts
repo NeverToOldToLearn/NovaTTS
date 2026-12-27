@@ -8,7 +8,7 @@
 // localStorage and re-applied from main.ts before the first render, so both
 // windows (main app and Perfect Cut) open in the saved theme.
 
-export type ThemeId = "charcoal" | "forest" | "pixel" | "parchment";
+export type ThemeId = "charcoal" | "forest" | "pixel" | "parchment" | "ocean" | "amber" | "lavender";
 
 export interface ThemePreset {
   id: ThemeId;
@@ -23,9 +23,9 @@ export const THEMES: ThemePreset[] = [
   {
     id: "charcoal",
     label: "Charcoal Black",
-    description: "The original dark palette — neutral charcoal with a blue accent.",
+    description: "Charcoal black with grey surfaces and a red accent.",
     dark: true,
-    swatches: ["#14151a", "#3b4b8f", "#e8e8ec"],
+    swatches: ["#0a0a0a", "#b32d2d", "#e0e0e0"],
   },
   {
     id: "forest",
@@ -47,6 +47,27 @@ export const THEMES: ThemePreset[] = [
     description: "Warm paper light theme with a moss accent.",
     dark: false,
     swatches: ["#f4f1e6", "#5b6e3f", "#23231d"],
+  },
+  {
+    id: "ocean",
+    label: "Ocean Midnight",
+    description: "Deep navy dark theme with a cool blue accent.",
+    dark: true,
+    swatches: ["#0b1220", "#3470c4", "#dce6f5"],
+  },
+  {
+    id: "amber",
+    label: "Amber Sunset",
+    description: "Very dark warm brown with an amber accent, dark.",
+    dark: true,
+    swatches: ["#120d08", "#c8802e", "#f0e6d8"],
+  },
+  {
+    id: "lavender",
+    label: "Lavender Light",
+    description: "Light lavender theme with a violet accent.",
+    dark: false,
+    swatches: ["#f5f4fa", "#7a5cc0", "#2a2736"],
   },
 ];
 
