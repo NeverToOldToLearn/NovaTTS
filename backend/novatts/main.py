@@ -25,8 +25,10 @@ from .cutter_api import router as cutter_router
 from .emotions import EmotionSounds
 from .games import GameManager
 from .models import Dialogue, Event, SpeakRequest
+from .parser import name_candidate
 from .player.audio import AudioPlayer, StreamUnavailable
 from .qwen_manager import QwenManager
+from .registry.candidates import NameCandidateStore
 from .registry.speakers import SpeakerRegistry
 from .tts.qwen import Qwen3Backend
 from .tts.voice_manager import VoiceManager
@@ -36,6 +38,10 @@ log = logging.getLogger(__name__)
 # How many detected windows the Game attach card receives per group. The GUI
 # shows the matched ones first; this is only a payload cap.
 _MAX_HINT_WINDOWS = 4
+
+# Cap for unlinked speaker-name proposals on the Characters screen: enough
+# for a game's cast, small enough that junk prefixes cannot pile up forever.
+_MAX_NAME_CANDIDATES = 40
 
 
 # ----------------------------------------------------------------------
@@ -177,6 +183,12 @@ class NovaApp:
     def __init__(self) -> None:
         self.games = GameManager()
         self.registry = SpeakerRegistry(self.games.speakers_path())
+        # "Name: ..." prefixes the strict parsers refused: persisted as
+        # proposals for the Characters screen (never auto-registered), so
+        # they survive a restart. Lives beside the game's speakers.json.
+        self.candidates = NameCandidateStore(
+            self.games.name_candidates_path(), _MAX_NAME_CANDIDATES
+        )
         self.qwen = Qwen3Backend()
         self.qwen_mgr = QwenManager()
         self.voices = VoiceManager(
@@ -266,6 +278,8 @@ class NovaApp:
             if self.clipboard:
                 self.clipboard.raw_log.clear()
         self.registry.maybe_autosave()
+        # Name proposals persist across restarts (unlike the caches above).
+        self.candidates.save()
 
     # -- input adapters -------------------------------------------------
 
@@ -910,6 +924,32 @@ class NovaApp:
         except Exception:
             return False
 
+    def _note_name_candidate(self, text: str) -> None:
+        """Propose a refused ``Name: ...`` prefix as a character candidate.
+
+        The strict parsers deliberately reject many prefixes so narration is
+        never invented as a speaker ("not every character gets caught" is the
+        point). Instead of dropping such a name silently, keep it here: the
+        Characters screen shows it with a link button, and only an explicit
+        click registers it. The name is cut off at the colon — the rest of
+        the line never enters the proposal.
+        """
+        name = name_candidate(text or "")
+        if not name:
+            return
+        if self._is_registered_speaker(name) or self._is_blacklisted_speaker(name):
+            return
+        self.candidates.note(name)
+
+    def speaker_candidates(self) -> list[dict[str, Any]]:
+        """Unlinked name proposals for the GUI, most-seen first."""
+        registered = {name.casefold() for name in self.registry.names()}
+        items = self.candidates.items()
+        return sorted(
+            (item for item in items if str(item["name"]).casefold() not in registered),
+            key=lambda item: (-int(item["count"]), str(item["name"]).lower()),
+        )
+
     def _is_blacklisted_speaker(self, name: str | None) -> bool:
         """True when the speaker name itself is blocked by the blacklist.
 
@@ -1055,6 +1095,11 @@ class NovaApp:
         raw = dialogue.text
         if self._check_exception_filter(raw):
             return
+        # A line the strict parsers left as narration may still hide a real
+        # character behind its "Name:" prefix. Propose it on the Characters
+        # screen (linkable with one click) instead of dropping it silently.
+        if dialogue.speaker is None:
+            self._note_name_candidate(dialogue.text)
         # Drop a speaker name the user blacklisted (e.g. a mod/UI label) so the
         # real speaker inside the remainder can be detected.
         dialogue = self._unwrap_blacklisted_speaker(dialogue)
@@ -1116,7 +1161,13 @@ class NovaApp:
     def switch_game(self, name: str) -> dict[str, Any]:
         safe = self.games.set_active(name) if name.strip() else self.games.set_active("")
         new_path = self.games.speakers_path(safe)
+        # Name proposals belong to the game's registry: persist the old ones
+        # and load the new game's, same as the speaker registry itself.
+        self.candidates.save()
         self.registry = SpeakerRegistry(new_path)
+        self.candidates = NameCandidateStore(
+            self.games.name_candidates_path(safe), _MAX_NAME_CANDIDATES
+        )
         self.voices.registry = self.registry
         if self.clipboard:
             self.clipboard.set_known_speakers(self.registry.names())
@@ -1509,6 +1560,17 @@ async def create_speaker(body: SpeakerCreateBody) -> dict[str, Any]:
     if rt.luna:
         rt.luna.set_known_speakers(rt.registry.names())
     return speaker.to_dict()
+
+
+@app.get("/speakers/candidates")
+async def speaker_candidates() -> dict[str, Any]:
+    """Loose ``Name: ...`` prefixes the strict parsers did not accept.
+
+    These are proposals for the Characters screen: the name is cut off at
+    the colon (the rest of the line is never stored) and pressing the link
+    button registers it as a character. Nothing is auto-registered here.
+    """
+    return {"candidates": get_runtime().speaker_candidates()}
 
 
 @app.post("/speakers/fix-missing")

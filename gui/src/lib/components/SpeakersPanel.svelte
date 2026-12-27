@@ -13,6 +13,8 @@
   let newName = $state("");
   let err = $state("");
   let info = $state("");
+  /** "Name: ..." prefixes the strict parser refused — one-click linkable. */
+  let candidates: { name: string; count: number }[] = $state([]);
   let previewBusy: string | null = $state(null);
   let previewText = $state("The quick brown fox jumps over the lazy dog.");
   let showAdvanced = $state(false);
@@ -26,6 +28,14 @@
 
   const load = async () => {
     const [sp, st, vs] = await Promise.all([api.speakers(), api.status(), api.voices()]);
+    // Proposals are a nice-to-have: an older backend without the endpoint
+    // must not break the whole panel, so this one tolerates failure.
+    try {
+      const cand = await api.speakerCandidates();
+      candidates = cand.candidates ?? [];
+    } catch {
+      candidates = [];
+    }
     speakers = (sp as unknown as SpeakersResponse).speakers ?? (sp as Record<string, Speaker>);
     voices = vs.voices ?? st.voices ?? [];
     stale = st.stale_mappings ?? [];
@@ -44,6 +54,12 @@
   const addSpeaker = async () => {
     err = ""; const n = newName.trim(); if (!n) return;
     try { await api.createSpeaker(n); newName = ""; info = `Added ${n}`; await load(); } catch (e) { err = (e as Error).message; }
+  };
+  /** Link a suggested name: registers it as a character (same path as Add). */
+  const linkCandidate = async (name: string) => {
+    err = ""; info = "";
+    try { await api.createSpeaker(name); info = `Linked ${name} as a character`; await load(); }
+    catch (e) { err = (e as Error).message; }
   };
   const patchVoice = async (name: string, voice: string) => {
     err = "";
@@ -123,6 +139,24 @@
   {/if}
   {#if err}<p class="callout error">{err}</p>{/if}
   {#if info}<p class="callout info">{info}</p>{/if}
+
+  {#if candidates.length}
+    <div class="cand-box">
+      <div class="cand-head">
+        <span class="cand-title">Detected names — not linked yet</span>
+        <span class="muted small">Lines like “Naam: …” where the parser stayed cautious. Press link to add them as a character.</span>
+      </div>
+      <ul class="cand-list">
+        {#each candidates as c (c.name)}
+          <li>
+            <span class="sname">{c.name}</span>
+            <span class="badge" title={`Seen ${c.count} time(s)`}>{c.count}×</span>
+            <button class="ghost small" title="Link this name as a character" onclick={() => linkCandidate(c.name)}>Link</button>
+          </li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
 
   <div class="add-row">
     <input class="field" bind:value={newName} placeholder="New character name…" onkeydown={(e) => e.key === "Enter" && addSpeaker()} />
@@ -228,6 +262,13 @@
   .actions{ display:flex; gap:0.25rem; align-items:center; flex-wrap:nowrap; min-width:0; }
   li.open .name-cell, li.open .actions{ flex-wrap:wrap; }
   .muted{ color:var(--muted-foreground); font-size:0.85rem; } .muted.small{ font-size:0.8rem; margin:0; line-height:1.4; }
+  .cand-box{ background:var(--surface-tint); border:1px solid var(--border); border-radius:12px; padding:0.6rem 0.8rem; display:flex; flex-direction:column; gap:0.5rem; }
+  .cand-head{ display:flex; gap:0.6rem; align-items:baseline; flex-wrap:wrap; }
+  .cand-title{ font-weight:600; font-size:0.85rem; white-space:nowrap; }
+  .cand-list{ list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; gap:0.4rem; }
+  .cand-list li{ display:flex; gap:0.35rem; align-items:center; background:var(--card); border:1px solid var(--border-subtle); border-radius:9px; padding:0.3rem 0.6rem; font-size:0.8rem; }
+  .cand-list .sname{ font-weight:600; }
+  .cand-list .badge{ background:var(--ghost-bg); color:var(--muted-foreground); }
   .adv{ background:var(--card); border:1px solid var(--border); border-radius:12px; padding:0.8rem 1rem; }
   .adv summary{ cursor:pointer; font-size:0.88rem; color:var(--soft-foreground); font-weight:600; list-style:none; display:flex; align-items:center; gap:0.4rem; }
   .adv summary::before{ content:"▶"; font-size:0.65rem; transition:transform 0.15s; display:inline-block; } .adv[open] summary::before{ transform:rotate(90deg); }

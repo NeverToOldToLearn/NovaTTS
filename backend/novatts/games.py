@@ -16,6 +16,11 @@ _SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 # the same folder as the game's speakers.json so it is deleted with the game.
 AUTO_FORWARD_FILE = "autoforward.json"
 
+# Per-game name-candidate proposals ("Name: ..." prefixes the strict parsers
+# refused), stored beside the game's speakers.json so they survive a restart
+# and are deleted with the game.
+NAME_CANDIDATES_FILE = "name_candidates.json"
+
 def _sanitize(name: str) -> str:
     name = name.strip()
     if not name:
@@ -197,6 +202,16 @@ class GameManager:
 
             return speakers_path_for(linked)
         return self.games_dir / g / "speakers.json"
+
+    def name_candidates_path(self, game: str | None = None) -> Path:
+        """Where a game keeps its unlinked name proposals.
+
+        Sits beside that game's ``speakers.json`` (game folder's ``novatts/``
+        when linked, otherwise our data dir), so proposals live and die with
+        the game just like the speaker registry.
+        """
+        g = _sanitize(game) if game is not None else self._active
+        return self.speakers_path(g).parent / NAME_CANDIDATES_FILE
 
     # -- per-game auto-forward state ---------------------------------
 

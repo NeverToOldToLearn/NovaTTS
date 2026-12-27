@@ -85,6 +85,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ alias }),
     }),
+  /** "Name: ..." prefixes the strict parser refused — linkable proposals. */
+  speakerCandidates: () =>
+    req<{ candidates: { name: string; count: number }[] }>("/speakers/candidates"),
   /** Manual round-robin reassign for characters whose voice is missing. */
   fixMissingVoices: (speaker = "") =>
     req<{ fixed: { speaker: string; from: string; to: string }[]; engine_voices: number }>(

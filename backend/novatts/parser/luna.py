@@ -312,6 +312,39 @@ def is_plausible_character_name(name: str) -> bool:
     return _clean_loose_name(name) is not None and not _UI_LINE.match(name.strip())
 
 
+# Permissive prefix form for the Characters-screen proposals: unlike
+# :func:`_NAME_LINE` this also accepts a lowercase first letter ("rick: hi"),
+# because a rejected name is only *proposed* to the user — nothing is
+# auto-registered from it.
+_CANDIDATE_LINE = re.compile(r"^\s*(?P<name>[A-Za-z][A-Za-z0-9 .'\-]{0,39}?)\s*:\s+\S")
+
+
+def name_candidate(text: str) -> str | None:
+    """Extract a plausible ``Name: ...`` prefix candidate, or None.
+
+    Deliberately permissive compared to the speaker rules: sentence starters
+    and UI labels are still rejected, but a lowercase or otherwise
+    heuristic-failing name ("rick:", "Passenger 1:") may come back. Callers
+    show these as linkable suggestions on the Characters screen; the strict
+    parser never auto-registers them on its own.
+    """
+    match = _CANDIDATE_LINE.match(text or "")
+    if match is None:
+        return None
+    name = " ".join(match.group("name").split())
+    if not name or len(name) > _MAX_NAME_LEN:
+        return None
+    if len(name.split()) > _MAX_NAME_WORDS:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9 .'\-]+", name):
+        return None
+    if name.split()[0].lower() in _NAME_STOPWORDS:
+        return None
+    if _UI_LINE.match(name):
+        return None
+    return name
+
+
 def _tag_name(raw_name: str, resolve_code: Any) -> str | None:
     """Validate a tag's name, resolving an RPG Maker name placeholder."""
     stripped = raw_name.strip()
