@@ -5,7 +5,7 @@ single managed file, `game/novatts_helper.rpy`, installed when the user links a
 game folder (`backend/novatts/game_link.py`). That file is MIT-licensed like the
 rest of NovaTTS; it only uses Ren'Py's public Python API.
 
-## Why v2 exists
+## Why the helper exists
 
 Ren'Py's clipboard self-voicing mode (`_preferences.self_voicing = "clipboard"`,
 the same mode as `Shift+C`) copies the text of the **focused displayable** when
@@ -20,7 +20,7 @@ clipboard with UI labels instead of dialogue. Removing a HUD text displayable
 (such as a Playtime clock) does not fix this: it only removes one of the
 unfocused text displayables that Ren'Py used to copy.
 
-## What v2 does
+## What v4 does
 
 `init 1600 python:` (late priority, after URM and other mods):
 
@@ -31,17 +31,21 @@ unfocused text displayables that Ren'Py used to copy.
    `tts.tick()` route can no longer clobber the clipboard with button labels.
    In other self-voicing modes it delegates to
    `renpy.display.tts.default_tts_function` as usual.
-3. Registers a `config.history_callbacks` writer that fires once per spoken
-   line (`HistoryEntry.who` / `.what`), cleans substitutions and text tags via
+3. Wraps `renpy.character.ADVCharacter.do_display(self, who, what, **kwargs)`
+   (the same method in Ren'Py 7.4 and 8.x, inherited by `NVLCharacter`) to
+   write the line to the clipboard **when it is displayed**, before calling the
+   original method. Substitutions and text tags are cleaned via
    `renpy.substitutions.substitute` and `renpy.text.extras.filter_alt_text`,
-   and writes **only** that line to the clipboard using Ren'Py's own
-   `default_tts_function`: `"Name: line"` for a speaker, plain `line` for
-   narration. The `"current"` and `"adv"` history entries for the same line
-   are deduplicated.
-4. Ensures `config.history_length` is enabled, so the callback fires even in
-   games that disable Ren'Py's history screen. On Ren'Py 7.5/8.0+ it also sets
-   `config.history_current_dialogue = True`; that config variable does not
-   exist in Ren'Py 7.4.x, so the assignment is guarded and ignored there.
+   and the line is written with Ren'Py's own `default_tts_function`:
+   `"Name: line"` for a speaker, plain `line` for narration. Repeated displays
+   of the same line (CTC, rollback) are deduplicated.
+
+Versions 2 and 3 used `config.history_callbacks` instead. That worked on
+Ren'Py 7.5/8.x (which add a `"current"` history entry before display), but on
+Ren'Py 7.4.x history entries are only added in `do_done`, **after** the
+interaction — so clipboard output lagged one line behind. Version 4 avoids
+version-specific config variables (`history_current_dialogue` does not exist
+in 7.4.x) and works identically across both branches.
 
 The resulting clipboard text is exactly the `Name: Text` shape that
 `backend/novatts/adapters/clipboard.py` already parses. The shared NovaTTS

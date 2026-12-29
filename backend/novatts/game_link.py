@@ -26,7 +26,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-HELPER_VERSION = 3
+HELPER_VERSION = 4
 HELPER_FILENAME = "novatts_helper.rpy"
 HELPER_MARKER = "# NovaTTS helper"
 HELPER_SPEAKERS_SUBDIR = "novatts"
@@ -36,8 +36,10 @@ HELPER_TEMPLATE = """\
 # NovaTTS helper v{version} -- managed by NovaTTS, safe to overwrite on reinstall.
 # - Enables Ren'Py clipboard self-voicing (the same mode as Shift+C).
 # - Copies ONLY spoken dialogue ("Name: line", or plain narration) to the
-#   clipboard, from Ren'Py's dialogue history callback. Mouse/keyboard focus
-#   and HUD text on the say screen can never overwrite the dialogue line.
+#   clipboard at the moment each line is displayed, by wrapping Ren'Py's
+#   ADVCharacter.do_display. Mouse/keyboard focus and HUD text on the say
+#   screen can never overwrite the dialogue line, and Ren'Py 7.4 (which adds
+#   history entries only after the interaction) has no one-line lag.
 # - Silences Ren'Py's focus-driven clipboard writes while in clipboard mode,
 #   so hovering "Save" / "Exit" no longer clobbers the current line.
 # - Hides Ren'Py's native "Clipboard voicing enabled" banner every
@@ -59,16 +61,15 @@ init 1600 python:
             text = re.sub(r"\\{{[^}}]*\\}}", "", text)
         return " ".join(text.split()).strip()
 
-    def _novatts_on_history(entry):
+    def _novatts_write_dialogue(who, what):
         global _novatts_last_line
         if renpy.game.preferences.self_voicing != "clipboard":
             return
-        if getattr(entry, "kind", "adv") not in ("adv", "current"):
-            return
-        text = _novatts_clean(getattr(entry, "what", "") or "")
+        text = _novatts_clean(what or "")
         if not text:
             return
-        who = getattr(entry, "who", None)
+        if not isinstance(who, str):
+            who = None
         line = "{{}}: {{}}".format(who, text) if who else text
         if line == _novatts_last_line:
             return
@@ -83,16 +84,15 @@ init 1600 python:
             return
         renpy.display.tts.default_tts_function(text)
 
+    _novatts_original_do_display = renpy.character.ADVCharacter.do_display
+
+    def _novatts_do_display(self, who, what, **display_args):
+        _novatts_write_dialogue(who, what)
+        return _novatts_original_do_display(self, who, what, **display_args)
+
     _preferences.self_voicing = "clipboard"
     config.tts_function = _novatts_tts_function
-    if config.history_length is None or config.history_length < 1:
-        config.history_length = 50
-    # Added in Ren'Py 7.5/8.0; older games (7.4.x) reject unknown config vars.
-    try:
-        config.history_current_dialogue = True
-    except Exception:
-        pass
-    config.history_callbacks.append(_novatts_on_history)
+    renpy.character.ADVCharacter.do_display = _novatts_do_display
     config.interact_callbacks.append(lambda: renpy.hide_screen("_self_voicing"))
 """
 

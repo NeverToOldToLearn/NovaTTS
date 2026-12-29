@@ -96,7 +96,7 @@ def test_snippet_enables_clipboard_and_hides_banner():
     assert f"v{game_link.HELPER_VERSION} " in src
     assert '_preferences.self_voicing = "clipboard"' in src
     assert 'renpy.hide_screen("_self_voicing")' in src
-    assert "config.history_callbacks.append" in src
+    assert "renpy.character.ADVCharacter.do_display = _novatts_do_display" in src
     assert "config.tts_function = _novatts_tts_function" in src
     assert "\r" not in src
 
@@ -111,21 +111,34 @@ def _run_helper_body(src: str, ns: dict) -> None:
     exec(body, ns)  # noqa: S102 - fixture renders our own managed snippet
 
 
-def test_helper_writes_dialogue_only_and_ignores_focus():
+def _helper_fixtures(strict_74_config: bool = False):
     import re
     from types import SimpleNamespace
 
     clipboard = []
-    config = SimpleNamespace(
-        history_length=None,
-        history_current_dialogue=False,
-        history_callbacks=[],
-        interact_callbacks=[],
-        tts_function=None,
-    )
+    displayed = []
     prefs = SimpleNamespace(self_voicing=False)
+    shown = []
+
+    class ADVCharacter:
+        def do_display(self, who, what, **display_args):
+            shown.append((who, what))
+            return "displayed"
+
+    class Config:
+        def __init__(self):
+            object.__setattr__(self, "interact_callbacks", [])
+            object.__setattr__(self, "tts_function", None)
+
+        def __setattr__(self, name, value):
+            if strict_74_config and name not in ("interact_callbacks", "tts_function"):
+                raise Exception("config.%s is not a known configuration variable." % (name))
+            object.__setattr__(self, name, value)
+
+    config = Config()
     renpy = SimpleNamespace(
         game=SimpleNamespace(preferences=prefs),  # Ren'Py binds store._preferences to this object
+        character=SimpleNamespace(ADVCharacter=ADVCharacter),
         substitutions=SimpleNamespace(substitute=lambda s: (s.replace("[name]", "Rick"), 0)),
         text=SimpleNamespace(extras=SimpleNamespace(filter_alt_text=lambda s: re.sub(r"\{[^}]*\}", "", s))),
         display=SimpleNamespace(
@@ -134,48 +147,51 @@ def test_helper_writes_dialogue_only_and_ignores_focus():
         hide_screen=lambda name: None,
     )
     ns = {"renpy": renpy, "config": config, "_preferences": prefs}
+    return ns, clipboard, shown
 
+
+def test_helper_writes_dialogue_only_at_display_time_and_ignores_focus():
+    ns, clipboard, shown = _helper_fixtures()
     _run_helper_body(game_link.helper_source(), ns)
+    config, renpy = ns["config"], ns["renpy"]
+    prefs = ns["_preferences"]
 
     assert prefs.self_voicing == "clipboard"
-    assert config.history_length == 50
-    assert config.history_current_dialogue is True
-    assert len(config.history_callbacks) == 1
+
+    char = renpy.character.ADVCharacter()
+    # Dialogue is written when the line is displayed, not after the interaction.
+    assert char.do_display("Rick", "Sorry.", interact=True) == "displayed"
+    assert shown == [("Rick", "Sorry.")]
+    assert clipboard == ["Rick: Sorry."]
+
+    # A redisplay of the same line (CTC / rollback) must not speak it twice.
+    char.do_display("Rick", "Sorry.", interact=True)
+    assert clipboard == ["Rick: Sorry."]
+
+    char.do_display(None, "{i}Hello [name]{/i}", interact=True)
+    assert clipboard == ["Rick: Sorry.", "Hello Rick"]
+
+    # Ren'Py's focus-driven route ("Save", "Exit", ...) must not clobber dialogue.
+    config.tts_function("Save")
+    config.tts_function("Exit")
+    assert len(clipboard) == 2
+
+    # Turning self-voicing off stops clipboard writes; native tts takes over.
+    renpy.game.preferences.self_voicing = False
+    char.do_display("Rick", "Another line.", interact=True)
+    assert len(clipboard) == 2
+    config.tts_function("Save")
+    assert clipboard[-1] == "Save"
 
 
 def test_helper_is_compatible_with_renpy_74_config_store():
-    from types import SimpleNamespace
+    ns, clipboard, shown = _helper_fixtures(strict_74_config=True)
+    _run_helper_body(game_link.helper_source(), ns)
 
-    class RenPy74Config:
-        """Ren'Py 7.4 rejects unknown config vars via __setattr__."""
-
-        def __init__(self):
-            self.history_length = None
-            self.history_callbacks = []
-            self.interact_callbacks = []
-
-        def __setattr__(self, name, value):
-            if name not in ("history_length", "history_callbacks", "interact_callbacks", "tts_function"):
-                raise Exception("config.%s is not a known configuration variable." % (name))
-            super().__setattr__(name, value)
-
-    prefs = SimpleNamespace(self_voicing=False)
-    renpy = SimpleNamespace(
-        game=SimpleNamespace(preferences=prefs),
-        substitutions=SimpleNamespace(substitute=lambda s: (s, 0)),
-        text=SimpleNamespace(extras=SimpleNamespace(filter_alt_text=lambda s: s)),
-        display=SimpleNamespace(tts=SimpleNamespace(default_tts_function=lambda s: None)),
-        hide_screen=lambda name: None,
-    )
-    config = RenPy74Config()
-    _run_helper_body(game_link.helper_source(), {"renpy": renpy, "config": config, "_preferences": prefs})
-
-    assert prefs.self_voicing == "clipboard"
-    assert len(config.history_callbacks) == 1
-
-    # The callback must still work on a 7.4-style store (no crash on write).
-    on_history = config.history_callbacks[0]
-    on_history(SimpleNamespace(kind="current", who="Rick", what="Sorry."))
+    assert ns["_preferences"].self_voicing == "clipboard"
+    ns["renpy"].character.ADVCharacter().do_display("Rick", "Sorry.", interact=True)
+    assert clipboard == ["Rick: Sorry."]
+    assert shown == [("Rick", "Sorry.")]
 
 
 def test_set_link_installs_and_migrates(tmp_path, monkeypatch):
