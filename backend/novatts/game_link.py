@@ -26,7 +26,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-HELPER_VERSION = 2
+HELPER_VERSION = 3
 HELPER_FILENAME = "novatts_helper.rpy"
 HELPER_MARKER = "# NovaTTS helper"
 HELPER_SPEAKERS_SUBDIR = "novatts"
@@ -87,7 +87,11 @@ init 1600 python:
     config.tts_function = _novatts_tts_function
     if config.history_length is None or config.history_length < 1:
         config.history_length = 50
-    config.history_current_dialogue = True
+    # Added in Ren'Py 7.5/8.0; older games (7.4.x) reject unknown config vars.
+    try:
+        config.history_current_dialogue = True
+    except Exception:
+        pass
     config.history_callbacks.append(_novatts_on_history)
     config.interact_callbacks.append(lambda: renpy.hide_screen("_self_voicing"))
 """

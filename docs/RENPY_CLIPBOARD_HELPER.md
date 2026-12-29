@@ -38,9 +38,10 @@ unfocused text displayables that Ren'Py used to copy.
    `default_tts_function`: `"Name: line"` for a speaker, plain `line` for
    narration. The `"current"` and `"adv"` history entries for the same line
    are deduplicated.
-4. Ensures `config.history_length` and `config.history_current_dialogue` are
-   enabled, so the callback fires even in games that disable Ren'Py's history
-   screen.
+4. Ensures `config.history_length` is enabled, so the callback fires even in
+   games that disable Ren'Py's history screen. On Ren'Py 7.5/8.0+ it also sets
+   `config.history_current_dialogue = True`; that config variable does not
+   exist in Ren'Py 7.4.x, so the assignment is guarded and ignored there.
 
 The resulting clipboard text is exactly the `Name: Text` shape that
 `backend/novatts/adapters/clipboard.py` already parses. The shared NovaTTS

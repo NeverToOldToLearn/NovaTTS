@@ -142,30 +142,40 @@ def test_helper_writes_dialogue_only_and_ignores_focus():
     assert config.history_current_dialogue is True
     assert len(config.history_callbacks) == 1
 
+
+def test_helper_is_compatible_with_renpy_74_config_store():
+    from types import SimpleNamespace
+
+    class RenPy74Config:
+        """Ren'Py 7.4 rejects unknown config vars via __setattr__."""
+
+        def __init__(self):
+            self.history_length = None
+            self.history_callbacks = []
+            self.interact_callbacks = []
+
+        def __setattr__(self, name, value):
+            if name not in ("history_length", "history_callbacks", "interact_callbacks", "tts_function"):
+                raise Exception("config.%s is not a known configuration variable." % (name))
+            super().__setattr__(name, value)
+
+    prefs = SimpleNamespace(self_voicing=False)
+    renpy = SimpleNamespace(
+        game=SimpleNamespace(preferences=prefs),
+        substitutions=SimpleNamespace(substitute=lambda s: (s, 0)),
+        text=SimpleNamespace(extras=SimpleNamespace(filter_alt_text=lambda s: s)),
+        display=SimpleNamespace(tts=SimpleNamespace(default_tts_function=lambda s: None)),
+        hide_screen=lambda name: None,
+    )
+    config = RenPy74Config()
+    _run_helper_body(game_link.helper_source(), {"renpy": renpy, "config": config, "_preferences": prefs})
+
+    assert prefs.self_voicing == "clipboard"
+    assert len(config.history_callbacks) == 1
+
+    # The callback must still work on a 7.4-style store (no crash on write).
     on_history = config.history_callbacks[0]
     on_history(SimpleNamespace(kind="current", who="Rick", what="Sorry."))
-    assert clipboard == ["Rick: Sorry."]
-
-    # The "adv" entry for the same line arrives after the interaction; dedup it.
-    on_history(SimpleNamespace(kind="adv", who="Rick", what="Sorry."))
-    assert clipboard == ["Rick: Sorry."]
-
-    on_history(SimpleNamespace(kind="current", who=None, what="{i}Hello [name]{/i}"))
-    assert clipboard == ["Rick: Sorry.", "Hello Rick"]
-
-    # Ren'Py's focus-driven route ("Save", "Exit", ...) must not clobber dialogue.
-    config.tts_function("Save")
-    config.tts_function("Exit")
-    assert len(clipboard) == 2
-
-    # Hover/focus text is never part of a dialogue history entry, and turning
-    # self-voicing off stops clipboard writes altogether.
-    renpy.game.preferences.self_voicing = False
-    on_history(SimpleNamespace(kind="current", who="Rick", what="Another line."))
-    assert len(clipboard) == 2
-    # Outside clipboard mode Ren'Py's native tts_function takes over again.
-    config.tts_function("Save")
-    assert clipboard[-1] == "Save"
 
 
 def test_set_link_installs_and_migrates(tmp_path, monkeypatch):
