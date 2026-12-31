@@ -43,16 +43,11 @@
   let importing = $state(false);
   let folderPath = $state("");
   let folders: Record<string, string> = $state({});
-  // Folder linking is always available: the target game is chosen here
-  // (not only when the backend already reports an active game), so the
-  // field is visible even with no/default game selected.
-  let gameList: string[] = $state([]);
-  let activeGame = $state("");
-  let linkGame = $state("");
-  let newLinkGame = $state("");
+  // One game selector drives everything: the active game, the folder link
+  // (RenPy helper + speakers.json) and the per-game auto-forward target.
+  // Switching games in the bar below is enough — no second dropdown to sync.
   let linkEditing = $state(false);
-  const statusGame = $derived((status as ServerStatus | null)?.game ?? "");
-  const targetGame = $derived(linkGame || statusGame || activeGame || "");
+  const targetGame = $derived((status as ServerStatus | null)?.game ?? "");
   const linkedForTarget = $derived(targetGame ? folders[targetGame] ?? "" : "");
   let linkMsg = $state("");
   let linkBusy = $state(false);
@@ -190,15 +185,7 @@
       health = await api.health();
       status = await api.status();
       qwen = (status?.qwen_mgr as unknown as QwenStatus) ?? await api.qwenStatus();
-      try {
-        const g = await api.games();
-        folders = g.folders ?? {};
-        gameList = g.games ?? [];
-        activeGame = g.active ?? "";
-        if (!linkGame || !gameList.includes(linkGame)) {
-          linkGame = status?.game || activeGame || gameList[0] || "";
-        }
-      } catch {}
+      try { folders = (await api.games()).folders ?? {}; } catch {}
       try { syncAutoForward(await api.autoForwardStatus()); } catch {}
     } catch { health = null; status = null; }
     if (logging) { try { events = await api.events(80); } catch {} }
@@ -208,8 +195,28 @@
   const qwenStart = async () => { qwenBusy = true; qwenMsg = ""; try { await api.qwenStart(); qwenMsg = "Qwen starting…"; } catch (e) { qwenMsg = `Failed: ${(e as Error).message}`; } qwenBusy = false; await poll(); };
   const qwenStop = async () => { qwenBusy = true; qwenMsg = ""; try { const r = await api.qwenStop(); qwenMsg = r.status; } catch (e) { qwenMsg = (e as Error).message; } qwenBusy = false; await poll(); };
   const importNow = async () => { importing = true; qwenMsg = ""; try { const r = await api.importSamples(); qwenMsg = `Imported ${r.imported}/${r.total} voice(s) (${r.pairs} pairs, ${r.wavs} wavs${r.failed.length ? `, ${r.failed.length} failed` : ""})`; } catch (e) { qwenMsg = `Import failed: ${(e as Error).message}`; } importing = false; await poll(); };
-  const createGame = async () => { const n = newGame.trim(); if (!n) return; await api.createGame(n); newGame = ""; await poll(); };
-  const switchGame = async (name: string) => { await api.setActiveGame(name); await poll(); };
+  // Add creates the game and makes it active immediately, so its folder can be
+  // linked right away without changing a second selector.
+  const createGame = async () => {
+    const n = newGame.trim();
+    if (!n) return;
+    linkMsg = "";
+    try {
+      await api.createGame(n);
+      await api.setActiveGame(n);
+      newGame = "";
+      linkEditing = false;
+      folderPath = "";
+      await poll();
+    } catch (e) { linkMsg = `Aanmaken mislukt: ${(e as Error).message}`; }
+  };
+  const switchGame = async (name: string) => {
+    await api.setActiveGame(name);
+    linkEditing = false;
+    folderPath = "";
+    linkMsg = "";
+    await poll();
+  };
   const openPerfectCut = async () => {
     cutterMsg = "";
     try {
@@ -220,19 +227,11 @@
     }
   };
   const linkFolder = async () => {
-    // Create the game first if a brand-new name was typed, then make it
-    // active so the link lands on the game the user actually picked.
-    let game = linkGame.trim() || newLinkGame.trim();
+    const game = targetGame;
     const folder = folderPath.trim();
     if (!game || !folder || linkBusy) return;
     linkBusy = true; linkMsg = "";
     try {
-      if (!gameList.includes(game)) {
-        await api.createGame(game);
-        gameList = [...gameList, game];
-        linkGame = game;
-      }
-      if (game !== (status?.game || activeGame)) await api.setActiveGame(game);
       const r = await api.linkGameFolder(game, folder);
       const helperMsg = r.renpy ? `mod: ${r.helper}` : "geen RenPy-mod nodig";
       linkMsg = `Gekoppeld — ${helperMsg}${r.migrated ? " · speakers verhuisd" : ""}${r.helper === "foreign" ? " · LET OP: eigen bestand met mod-naam blijft staan" : ""}`;
@@ -306,7 +305,12 @@
         <strong class="game-name">{status?.game || "— default —"}</strong>
       </div>
       <div class="game-controls">
-        <select value={status?.game ?? ""} onchange={(e) => switchGame((e.target as HTMLSelectElement).value)} aria-label="Active game">
+        <select
+          value={status?.game ?? ""}
+          onchange={(e) => switchGame((e.target as HTMLSelectElement).value)}
+          aria-label="Active game"
+          title="Selects the active game, its folder link (helper + speakers) and its auto-forward target"
+        >
           <option value="">— default —</option>
           {#each status?.games ?? [] as g}<option value={g}>{g}</option>{/each}
         </select>
@@ -373,17 +377,12 @@
             </label>
             {#if af?.capture_hotkey_conflict}<span class="hint">Capture key equals the toggle key — capture is off.</span>{/if}
           </div>
+          <div class="link-target">
+            <span class="k">Game</span>
+            <strong>{targetGame || "— default —"}</strong>
+            {#if !targetGame}<span class="hint">Pick or add a game above to link a folder.</span>{/if}
+          </div>
           <div class="link-row">
-            <label class="link-game">
-              <span class="k">Game</span>
-              {#if gameList.length}
-                <select aria-label="Game to link a folder for" bind:value={linkGame}>
-                  {#each gameList as g}<option value={g}>{g}</option>{/each}
-                </select>
-              {:else}
-                <input class="field" bind:value={newLinkGame} placeholder="New game name…" aria-label="New game name" />
-              {/if}
-            </label>
             {#if linkedForTarget && !linkEditing}
               <span class="lamp ok" title="Folder linked"></span>
               <span class="mono small wrap" title={linkedForTarget}>🔗 {linkedForTarget}</span>
@@ -393,11 +392,11 @@
               <div class="link-path">
                 <PathField label="Game folder" kind="dir" bind:value={folderPath} placeholder="Game folder (RenPy or any engine)…" />
               </div>
-              <button onclick={linkFolder} disabled={linkBusy || !folderPath.trim() || (!linkGame.trim() && !newLinkGame.trim())}>{linkBusy ? "…" : linkedForTarget ? "Relink folder" : "Link folder"}</button>
+              <button onclick={linkFolder} disabled={linkBusy || !targetGame || !folderPath.trim()}>{linkBusy ? "…" : linkedForTarget ? "Relink folder" : "Link folder"}</button>
               {#if linkedForTarget}<button class="ghost" onclick={() => { linkEditing = false; folderPath = ""; }}>Cancel</button>{/if}
             {/if}
           </div>
-          <span class="hint">Pick a game (or type a new one), browse to its folder and link — no active game needed first.</span>
+          <span class="hint">The selected game determines the folder link, its <code>novatts/</code> folder (RenPy helper + speakers.json) and the auto-forward target.</span>
           {#if linkMsg}<span class="hint">{linkMsg}</span>{/if}
           {#if afMsg}<span class="hint">{afMsg}</span>{/if}
           <span class="hint">Enable, target capture, delay and test live under Settings → Auto-forward.</span>
@@ -490,7 +489,8 @@
   .pill{ font-size:0.72rem; font-weight:650; padding:0.2rem 0.55rem; border-radius:999px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger-fg); }
   .pill.ok{ background:var(--ok-bg); border-color:var(--ok-border); color:var(--ok-fg); }
   .link-row{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:flex-end; }
-  .link-game{ display:flex; flex-direction:column; gap:0.2rem; }
+  .link-target{ display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; }
+  .hint code{ background:var(--ghost-bg); padding:0.05rem 0.3rem; border-radius:5px; font-size:0.76rem; }
   .link-path{ flex:1 1 260px; min-width:220px; }
   .af-row{ display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; }
   .af-inline{ display:flex; align-items:center; gap:0.35rem; }

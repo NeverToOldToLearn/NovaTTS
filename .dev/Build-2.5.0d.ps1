@@ -83,6 +83,19 @@ function Mark-Done  { param([string]$Stage) (Set-Content -Path (Join-Path $CK "$
 # Marker bestaat -> stage is al gedaan (true). Marker ontbreekt -> nog te doen (false).
 function Test-Done  { param([string]$Stage) (Test-Path (Join-Path $CK "$Stage.ok")) }
 
+# SHA256 rechtstreeks via .NET: geen afhankelijkheid van de Get-FileHash-
+# cmdlet (die in PS 5.1 uit Microsoft.PowerShell.Utility komt en soms niet
+# beschikbaar is bij een afwijkende PATH/PSModulePath of oudere host).
+function Get-Sha256Hex {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '') }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
 # Run a native tool without letting its stderr lines terminate the script
 # (PS 5.1 turns native stderr into NativeCommandError while the preference is
 # 'Stop'). Returns the exit code; all output goes to $LogFile.
@@ -438,7 +451,7 @@ function Stage-VerifyPayload {
     )
     foreach ($pair in $livePairs) {
         $cand = Join-Path $p $pair[1]
-        if (-not (Test-Path $cand) -or (Get-FileHash $cand).Hash -ne (Get-FileHash $pair[0]).Hash) {
+        if (-not (Test-Path $cand) -or (Get-Sha256Hex $cand) -ne (Get-Sha256Hex $pair[0])) {
             throw "Payloadbestand is niet actueel t.o.v. de live tree: $($pair[1])"
         }
     }
@@ -472,7 +485,7 @@ function Stage-FinalVerify {
     $setup = Get-ChildItem ($ROOT + '/dist-installer/NovaTTS-Setup-' + $VER + '.exe') -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $setup) { throw "Geen NovaTTS-Setup-$VER.exe in dist-installer\" }
 
-    $sha = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.Substring(0,32)
+    $sha = (Get-Sha256Hex $setup.FullName).Substring(0,32)
     Write-Ck "SHA256 (32 hex): $($sha)"
     Add-Content $LOG -Value ("[verify] SHA256=$sha" ) -Encoding UTF8
 

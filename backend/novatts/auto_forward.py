@@ -8,11 +8,11 @@ Platform notes:
 
 Windows
   Two hotkeys are registered globally (Win32 RegisterHotKey): one toggles
-  auto-forward, the other captures the focused window as the target. The
-  spacebar is only sent while the game window itself is in the foreground
-  (keybd_event): games process posted key messages even when unfocused, so
-  forwarding to a background window used to inject stray Spaces while the
-  player worked in another application.
+  auto-forward, the other captures the focused window as the target. An
+  explicit target is required, and the spacebar is only sent while that game
+  window itself is in the foreground (keybd_event): without a target, or when
+  another app has focus, forwarding would inject stray Spaces wherever the
+  player happened to be working.
 
 Linux (X11)
   ``xdotool`` is used for both window search and keystroke injection. Works
@@ -339,6 +339,16 @@ class AutoForward:
             return
 
     def _advance_win32(self) -> None:
+        # An explicit target is required. Without one _find_window used to fall
+        # back to "renpy" titles or simply GetForegroundWindow(), which made
+        # fg == hwnd always true and injected a Space into whatever app the
+        # player happened to be using when a line finished.
+        if not self.target:
+            log.info(
+                "auto-forward: no target window set; space skipped "
+                "(capture the game window with the Capture key or Settings → Auto-forward)"
+            )
+            return
         hwnd = self._find_window()
         if hwnd is None:
             log.info("auto-forward: no game window found (target=%r)", self.target)
@@ -510,6 +520,8 @@ class AutoForward:
 
 
     def _test_advance_win32(self) -> dict[str, object]:
+        if not self.target:
+            return {"ok": False, "reason": "no target window set — capture the game window first"}
         hwnd = self._find_window()
         if hwnd is None:
             return {"ok": False, "reason": f"no window matched target {self.target!r}"}
@@ -540,14 +552,9 @@ class AutoForward:
             return {"ok": False, "reason": str(exc)}
 
     def _find_window(self) -> int | None:
-        if not _IS_WINDOWS:
+        if not _IS_WINDOWS or not self.target:
             return None
         target = self.target
-        # If no explicit target, try to find a Ren'Py/game window by title,
-        # falling back to the foreground window.
-        effective_target = target
-        if not effective_target:
-            effective_target = ""  # handled below
         results: list[int] = []
         seen_titles: list[str] = []
         if _WINFUNCTYPE is None:
@@ -566,14 +573,9 @@ class AutoForward:
             if not title:
                 return True
             low = title.lower()
-            if target:
-                seen_titles.append(title)
-                if target in low:
-                    results.append(hwnd)
-            else:
-                if "renpy" in low or hwnd == _USER32.GetForegroundWindow():
-                    results.append(hwnd)
-                    seen_titles.append(title)
+            seen_titles.append(title)
+            if target in low:
+                results.append(hwnd)
             return True
 
         try:

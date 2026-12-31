@@ -5,7 +5,7 @@ rem Resultaat: dist-installer\NovaTTS-Setup-2.5.0d.exe
 setlocal
 title NovaTTS setup bouwen
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0.dev\Build-2.5.0d.ps1" -Rebuild %*
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0.dev\Build-2.5.0d.ps1" -Rebuild %*
 set "RC=%ERRORLEVEL%"
 
 echo.

@@ -463,6 +463,62 @@ fn spawn_backend(handle: &tauri::AppHandle, state: BackendHandle) {
     }
 }
 
+/// Release a stuck mouse capture and nudge the cursor so WebView2 re-syncs its
+/// pointer tracking after a window geometry change. On Windows the borderless
+/// transition can still leave WebView2 holding capture (frozen cursor), even
+/// without `set_fullscreen` (tauri-apps/tauri#11254, #11788).
+#[cfg(windows)]
+fn resync_webview_mouse() {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn ReleaseCapture() -> i32;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+    }
+    unsafe {
+        ReleaseCapture();
+        let mut pt = Point { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) != 0 {
+            SetCursorPos(pt.x, pt.y);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn resync_webview_mouse() {}
+
+/// Re-apply the current size and release input capture shortly after the
+/// transition. WebView2's input sink re-initialises on WM_SIZE; without this
+/// deferred refresh the visible pointer can stay frozen in full screen.
+fn schedule_mouse_resync(app: &tauri::AppHandle, fullscreen: bool) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(180));
+        let refresh = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let active = FAKE_FULLSCREEN
+                .lock()
+                .map(|state| state.is_some())
+                .unwrap_or(false);
+            if active != fullscreen {
+                return;
+            }
+            if let Some(win) = refresh.get_webview_window(MAIN_WINDOW) {
+                if let Ok(size) = win.outer_size() {
+                    let _ = win.set_size(size);
+                }
+                let _ = win.set_focus();
+                resync_webview_mouse();
+            }
+        });
+    });
+}
+
 /// Borderless "full screen" for the main window, driven by the GUI sidebar
 /// button ("Open full screen" / "Exit full screen").
 ///
@@ -471,8 +527,8 @@ fn spawn_backend(handle: &tauri::AppHandle, state: BackendHandle) {
 /// visible pointer freezes while hover/click land on stale positions (same
 /// family as tauri-apps/tauri#11254 and #11788). Covering the whole monitor
 /// with a borderless window gives the same visual result without that
-/// transition, so mouse events stay in sync. The previous geometry is
-/// restored on exit.
+/// transition, and the geometry/focus resync above keeps mouse input alive.
+/// The previous geometry is restored on exit.
 static FAKE_FULLSCREEN: Mutex<Option<(bool, Option<PhysicalPosition<i32>>, Option<PhysicalSize<u32>>)>> =
     Mutex::new(None);
 
@@ -501,6 +557,9 @@ fn main_fullscreen(app: tauri::AppHandle, fullscreen: Option<bool>) -> bool {
                 let _ = win.set_position(pos);
                 let _ = win.set_size(size);
                 *FAKE_FULLSCREEN.lock().unwrap() = Some(saved);
+                let _ = win.set_focus();
+                resync_webview_mouse();
+                schedule_mouse_resync(&app, true);
             }
             // No monitor info: leave the window untouched.
             None => return active,
@@ -519,6 +578,9 @@ fn main_fullscreen(app: tauri::AppHandle, fullscreen: Option<bool>) -> bool {
                 let _ = win.maximize();
             }
         }
+        let _ = win.set_focus();
+        resync_webview_mouse();
+        schedule_mouse_resync(&app, false);
     }
     FAKE_FULLSCREEN.lock().unwrap().is_some()
 }
